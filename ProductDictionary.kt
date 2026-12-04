@@ -521,7 +521,7 @@ class ProductDictionary(val db: DatabaseHelper) {
 
         fun normalizeArabic(input: String): String {
             return toAsciiDigits(input)
-                .replace(Regex("(\d)[,،](\d)"), "$1.$2")
+                .replace(Regex("(\\d)[,،](\\d)"), "$1.$2")
                 .replace(Regex("لتر\\s*ج\\s*\\.?\\s*م?"), "لتر")
                 .replace(Regex("مل\\s*ج\\s*\\.?\\s*م?"), "مل")
                 .replace(Regex("\\s+ج\\s*\\.?\\s*م?\\s*$"), "")
