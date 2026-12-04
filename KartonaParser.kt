@@ -216,10 +216,23 @@ class KartonaParser : PlatformParser {
 
                     val amtCands = parseMoneyCandidates(ocr.readLatin(cAmount))
                     val rawMethod = ocr.readArabic(cMethod, singleLine = true)
-                    val method = classifyPaymentMethod(rawMethod)
+                    var method = classifyPaymentMethod(rawMethod)
+                    if (!method.contains("رصيد") && !method.contains("تقسيط")) {
+                        val darkMethodRaw = ocr.readArabicDark(cMethod, singleLine = true)
+                        val darkMethod = classifyPaymentMethod(darkMethodRaw)
+                        if (darkMethod.contains("تقسيط") || darkMethod.contains("رصيد")) {
+                            method = darkMethod
+                        }
+                    }
                     val status = ocr.readArabic(cStatus, singleLine = true).ifBlank { "قيد الانتظار" }
                     val createdLat = ocr.readLatin(cCreated)
-                    val createdAr = ocr.readArabic(cCreated, singleLine = true)
+                    var createdAr = ocr.readArabic(cCreated, singleLine = true)
+                    if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank()) {
+                        val darkCreated = ocr.readArabicDark(cCreated, singleLine = true)
+                        if (ProductDictionary.parseArabicDateTime(darkCreated, createdLat).dateIso.isNotBlank()) {
+                            createdAr = darkCreated
+                        }
+                    }
 
                     cCreated.recycle(); cStatus.recycle(); cAmount.recycle(); cMethod.recycle()
 
@@ -302,6 +315,24 @@ class KartonaParser : PlatformParser {
                         val combined = "$tTop $tBot".trim()
                         if (ProductDictionary.cleanDisplayProductName(combined).length > ProductDictionary.cleanDisplayProductName(rawProdArabic).length) {
                             rawProdArabic = combined
+                        }
+                        if (ProductDictionary.cleanDisplayProductName(rawProdArabic).length < 12) {
+                            // Fallback D: dark-gamma OCR for light-gray zebra rows (fixes thin top lines like "ماكسي برتقال - 400 مل")
+                            val darkFull = ocr.readArabicDark(cProd, singleLine = false)
+                            if (ProductDictionary.cleanDisplayProductName(darkFull).length > ProductDictionary.cleanDisplayProductName(rawProdArabic).length) {
+                                rawProdArabic = darkFull
+                            }
+                            if (ProductDictionary.cleanDisplayProductName(rawProdArabic).length < 12) {
+                                val dTopH = Bitmap.createBitmap(cProd, 0, 0, cProd.width, mid)
+                                val dBotH = Bitmap.createBitmap(cProd, 0, mid, cProd.width, h - mid)
+                                val dtTop = ocr.readArabicDark(dTopH, singleLine = true).trim()
+                                val dtBot = ocr.readArabicDark(dBotH, singleLine = true).trim()
+                                dTopH.recycle(); dBotH.recycle()
+                                val darkComb = "$dtTop $dtBot".trim()
+                                if (ProductDictionary.cleanDisplayProductName(darkComb).length > ProductDictionary.cleanDisplayProductName(rawProdArabic).length) {
+                                    rawProdArabic = darkComb
+                                }
+                            }
                         }
                     }
                     val sku = extractLongDigits(ocr.readLatin(cSku), minLen = 2)

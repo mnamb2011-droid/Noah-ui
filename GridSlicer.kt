@@ -432,7 +432,8 @@ object GridSlicer {
         cell: Bitmap,
         targetMinHeight: Int = 110,
         pad: Int = 22,
-        maxScale: Float = 6.5f
+        maxScale: Float = 6.5f,
+        gamma: Double = 1.65
     ): Bitmap {
         val cw = max(1, cell.width)
         val ch = max(1, cell.height)
@@ -478,7 +479,7 @@ object GridSlicer {
         val lut = IntArray(256)
         for (v in 0..255) {
             val norm = ((v - blackCut) / denom).coerceIn(0f, 1f)
-            val out = (norm.toDouble().pow(1.65) * 255.0).toInt().coerceIn(0, 255)
+            val out = (norm.toDouble().pow(gamma) * 255.0).toInt().coerceIn(0, 255)
             lut[v] = Color.rgb(out, out, out)
         }
 
