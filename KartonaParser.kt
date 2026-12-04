@@ -116,9 +116,11 @@ class KartonaParser : PlatformParser {
                         val sparseDateAr = ocr.readArabicSparse(crop)
                         if (sparseDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $sparseDateAr".trim()
                     }
-                    val strictDateDigits = ocr.readDigitsStrict(crop)
-                    if (strictDateDigits.isNotBlank()) {
-                        headerDateLatin = "$headerDateLatin $strictDateDigits".trim()
+                    if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
+                        val strictDateDigits = ocr.readDigitsStrict(crop)
+                        if (strictDateDigits.isNotBlank()) {
+                            headerDateLatin = "$headerDateLatin $strictDateDigits".trim()
+                        }
                     }
                 }
                 7 -> {
@@ -278,20 +280,15 @@ class KartonaParser : PlatformParser {
                         val sparseCreated = ocr.readArabicSparse(cCreated)
                         if (sparseCreated.isNotBlank()) createdAr = "$createdAr $sparseCreated".trim()
                     }
-                    val updatedLat = ocr.readLatin(cUpdated)
-                    var updatedAr = ocr.readArabic(cUpdated, singleLine = true)
-                    if (ProductDictionary.parseArabicDateTime(updatedAr, updatedLat).dateIso.isBlank()) {
+                    if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank()) {
                         val updBold = ocr.readArabicBold(cUpdated, singleLine = true)
-                        if (updBold.isNotBlank()) updatedAr = "$updatedAr $updBold".trim()
-                    }
-                    if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank() && updatedAr.isNotBlank()) {
-                        createdAr = "$createdAr $updatedAr".trim()
+                        if (updBold.isNotBlank()) createdAr = "$createdAr $updBold".trim()
                     }
 
                     cUpdated.recycle(); cCreated.recycle(); cStatus.recycle(); cAmount.recycle(); cMethod.recycle()
 
                     if (amtCands.any { it.value > 0.0 } || rawMethod.isNotBlank()) {
-                        rawPayments.add(RawPayment(method, amtCands, status, createdLat, createdAr, updatedLat, updatedAr))
+                        rawPayments.add(RawPayment(method, amtCands, status, createdLat, createdAr))
                     }
                 }
             }
@@ -302,8 +299,6 @@ class KartonaParser : PlatformParser {
         val allDTs = mutableListOf(headerDT)
         for (rp in rawPayments) {
             allDTs.add(ProductDictionary.parseArabicDateTime(rp.createdArabic, rp.createdLatin))
-            val updDT = ProductDictionary.parseArabicDateTime(rp.updatedArabic, rp.updatedLatin)
-            if (updDT.dateIso.isNotBlank()) allDTs.add(updDT)
         }
         // Also try combined Arabic + Latin across header & payments if individual passes only got partial components
         val combinedAr = (listOf(headerDateArabic) + rawPayments.flatMap { listOf(it.createdArabic, it.updatedArabic) }).joinToString(" ")

@@ -446,17 +446,29 @@ class ProductDictionary(val db: DatabaseHelper) {
             val strippedAr = toAsciiDigits(arabicRaw)
                 .replace(Regex("([01]?\\d|2[0-3])\\s*[:;.]\\s*[0-5]\\d"), " ")
                 .replace(Regex("\\b20\\d{2}\\b"), " ")
-            val latDay = Regex("\\b([0-3]?\\d)\\b").findAll(strippedForDay)
+            val twoDigitDayRe = Regex("(?<!\\d)(0[1-9]|[12]\\d|3[01])(?!\\d)")
+            val oneOrTwoDayRe = Regex("(?<!\\d)([0-3]?\\d)(?!\\d)")
+            val latTwoDigit = twoDigitDayRe.findAll(strippedForDay)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .filter { it in 1..31 }.toList()
+            val arTwoDigit = twoDigitDayRe.findAll(strippedAr)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .filter { it in 1..31 }.toList()
+            val latAny = oneOrTwoDayRe.findAll(strippedForDay)
                 .mapNotNull { it.groupValues[1].toIntOrNull() }
                 .firstOrNull { it in 1..31 } ?: 0
-            val arDay = Regex("\\b([0-3]?\\d)\\b").findAll(strippedAr)
+            val arAny = oneOrTwoDayRe.findAll(strippedAr)
                 .mapNotNull { it.groupValues[1].toIntOrNull() }
                 .firstOrNull { it in 1..31 } ?: 0
             val day = when {
-                latDay in 10..31 -> latDay
-                arDay in 10..31 && (latDay == 0 || latDay < 10) -> arDay
-                latDay in 1..31 -> latDay
-                else -> arDay
+                latTwoDigit.any { it >= 10 } -> latTwoDigit.first { it >= 10 }
+                arTwoDigit.any { it >= 10 } -> arTwoDigit.first { it >= 10 }
+                latTwoDigit.isNotEmpty() -> latTwoDigit.first()
+                arTwoDigit.isNotEmpty() -> arTwoDigit.first()
+                latAny in 10..31 -> latAny
+                arAny in 10..31 -> arAny
+                latAny in 1..31 -> latAny
+                else -> arAny
             }
 
             val dateIso = if (year in 2020..2035 && month in 1..12 && day in 1..31) {
