@@ -1,6 +1,7 @@
 package com.kartonascan.app
 
 import android.graphics.Bitmap
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
