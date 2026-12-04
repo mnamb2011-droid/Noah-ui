@@ -276,13 +276,22 @@ class KartonaParser : PlatformParser {
                     // Always read product cell in multi-line block mode first so 2-line names aren't truncated to "0 مل"/"تر"
                     var rawProdArabic = ocr.readArabic(cProd, singleLine = false)
                     val prodLatinHint = ocr.readLatin(cProd)
-                    if (ProductDictionary.cleanDisplayProductName(rawProdArabic).length < 10 && cProd.height >= 24) {
-                        // Fallback: split tall/2-line cell into top & bottom halves and read each line separately
-                        val midY = (cProd.height * 0.54f).toInt().coerceIn(8, cProd.height - 8)
-                        val topHalf = Bitmap.createBitmap(cProd, 0, 0, cProd.width, midY)
-                        val botHalf = Bitmap.createBitmap(cProd, 0, (cProd.height * 0.44f).toInt().coerceIn(0, cProd.height - 8), cProd.width, cProd.height - (cProd.height * 0.44f).toInt().coerceIn(0, cProd.height - 8))
-                        val tTop = ocr.readArabic(topHalf, singleLine = true).trim()
-                        val tBot = ocr.readArabic(botHalf, singleLine = true).trim()
+                    if (ProductDictionary.cleanDisplayProductName(rawProdArabic).length < 12 && cProd.height >= 16) {
+                        // Fallback A: high-upscale block read (185px target, 7.5x maxScale)
+                        val hiRes = ocr.readArabicHeader(cProd, singleLine = false, allowEnglish = true)
+                        if (ProductDictionary.cleanDisplayProductName(hiRes).length > ProductDictionary.cleanDisplayProductName(rawProdArabic).length) {
+                            rawProdArabic = hiRes
+                        }
+                    }
+                    if (ProductDictionary.cleanDisplayProductName(rawProdArabic).length < 12 && cProd.height >= 20) {
+                        // Fallback B: split 2-line cell into overlapping top & bottom bands with high-upscale singleLine OCR
+                        val h = cProd.height
+                        val topH = (h * 0.58f).toInt().coerceIn(8, h)
+                        val botY = (h * 0.42f).toInt().coerceIn(0, h - 8)
+                        val topHalf = Bitmap.createBitmap(cProd, 0, 0, cProd.width, topH)
+                        val botHalf = Bitmap.createBitmap(cProd, 0, botY, cProd.width, h - botY)
+                        val tTop = ocr.readArabicHeader(topHalf, singleLine = true, allowEnglish = false).trim()
+                        val tBot = ocr.readArabicHeader(botHalf, singleLine = true, allowEnglish = false).trim()
                         topHalf.recycle(); botHalf.recycle()
                         val combined = "$tTop $tBot".trim()
                         if (ProductDictionary.cleanDisplayProductName(combined).length > ProductDictionary.cleanDisplayProductName(rawProdArabic).length) {

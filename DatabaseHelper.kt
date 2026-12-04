@@ -31,7 +31,7 @@ data class MerchantProfile(
  * - 3-tier `findMerchantSmart()` (exact phone -> 1-digit Hamming phone rescue -> merchant name fallback)
  * - Bulk `importMerchantsList()` & `importProductsList()` for Excel/CSV/JSON database imports!
  */
-class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan_pro.db", null, 6) {
+class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan_pro.db", null, 7) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
@@ -258,6 +258,9 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan
         }
         if (oldVersion < 6) {
             createV2Tables(db)
+        }
+        if (oldVersion < 7) {
+            seedVerifiedMerchantsAndAliases(db)
         }
     }
 
