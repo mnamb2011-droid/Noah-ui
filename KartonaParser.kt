@@ -35,6 +35,7 @@ class KartonaParser : PlatformParser {
         var basicTotalCands = listOf(NumCand(0.0, 0.0))
         var headerDateArabic = ""
         var headerDateLatin = ""
+        var headerSegmentedDT = ParsedDateTime("", "")
         var orderStatus = "مؤكد"
 
         var supplierName = ""
@@ -101,25 +102,22 @@ class KartonaParser : PlatformParser {
                 }
                 5 -> basicTotalCands = parseMoneyCandidates(ocr.readLatin(crop))
                 6 -> {
-                    headerDateLatin = ocr.readLatin(crop)
-                    headerDateArabic = ocr.readArabicHeader(crop, singleLine = true, allowEnglish = false)
-                    val dtCheck1 = ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin)
-                    if (dtCheck1.dateIso.isBlank()) {
-                        val boldDateAr = ocr.readArabicBold(crop, singleLine = true)
-                        if (boldDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $boldDateAr".trim()
-                    }
-                    if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
-                        val darkDateAr = ocr.readArabicDark(crop, singleLine = true)
-                        if (darkDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $darkDateAr".trim()
-                    }
-                    if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
-                        val sparseDateAr = ocr.readArabicSparse(crop)
-                        if (sparseDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $sparseDateAr".trim()
-                    }
-                    if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
-                        val strictDateDigits = ocr.readDigitsStrict(crop)
-                        if (strictDateDigits.isNotBlank()) {
-                            headerDateLatin = "$headerDateLatin $strictDateDigits".trim()
+                    // Pass 1: Dedicated Segmented Date Engine (isolates TIME | YEAR | MONTH | DAY with zero cross-bleed!)
+                    headerSegmentedDT = parseSegmentedDateCrop(crop, ocr)
+                    if (headerSegmentedDT.dateIso.isBlank() || headerSegmentedDT.timeHm.isBlank()) {
+                        headerDateLatin = ocr.readLatin(crop)
+                        headerDateArabic = ocr.readArabicHeader(crop, singleLine = true, allowEnglish = false)
+                        if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
+                            val boldDateAr = ocr.readArabicBold(crop, singleLine = true)
+                            if (boldDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $boldDateAr".trim()
+                        }
+                        if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
+                            val darkDateAr = ocr.readArabicDark(crop, singleLine = true)
+                            if (darkDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $darkDateAr".trim()
+                        }
+                        if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
+                            val sparseDateAr = ocr.readArabicSparse(crop)
+                            if (sparseDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $sparseDateAr".trim()
                         }
                     }
                 }
@@ -294,35 +292,47 @@ class KartonaParser : PlatformParser {
             }
         }
 
-        // ---------------- 3. DUAL-ENGINE INVOICE DATE & EXACT TIME (MULTI-REGION CONSENSUS) ----------------
-        val headerDT = ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin)
-        val allDTs = mutableListOf(headerDT)
-        for (rp in rawPayments) {
-            allDTs.add(ProductDictionary.parseArabicDateTime(rp.createdArabic, rp.createdLatin))
-        }
-        // Also try combined Arabic + Latin across header & payments if individual passes only got partial components
-        val combinedAr = (listOf(headerDateArabic) + rawPayments.flatMap { listOf(it.createdArabic, it.updatedArabic) }).joinToString(" ")
-        val combinedLat = (listOf(headerDateLatin) + rawPayments.flatMap { listOf(it.createdLatin, it.updatedLatin) }).joinToString(" ")
-        val validDates = allDTs.map { it.dateIso }.filter { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }
+        // ---------------- 3. SEGMENTED + DUAL-ENGINE INVOICE DATE & EXACT TIME ----------------
+        val headerFullDT = if (headerDateArabic.isNotBlank() || headerDateLatin.isNotBlank()) {
+            ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin)
+        } else ParsedDateTime("", "")
 
-        val invoiceDateIso = if (validDates.isNotEmpty()) {
-            val counts = validDates.groupingBy { it }.eachCount()
-            val maxVotes = counts.values.maxOrNull() ?: 1
-            val topDates = counts.filterValues { it == maxVotes }.keys.toList()
-            // On tie: prefer 2-digit day (10..31) over 1-digit day (01..09) since OCR drops leading digits (e.g. 31 -> 01);
-            // when tied within the same digit class (e.g. 01 vs 02), trust the invoice header date first.
-            val twoDigitTop = topDates.filter { (it.substring(8, 10).toIntOrNull() ?: 0) >= 10 }
-            when {
-                twoDigitTop.size == 1 -> twoDigitTop.first()
-                twoDigitTop.size > 1 -> if (headerDT.dateIso in twoDigitTop) headerDT.dateIso else twoDigitTop.first()
-                headerDT.dateIso in topDates -> headerDT.dateIso
-                else -> topDates.first()
-            }
+        val headerDT = ParsedDateTime(
+            headerSegmentedDT.dateIso.ifBlank { headerFullDT.dateIso },
+            headerSegmentedDT.timeHm.ifBlank { headerFullDT.timeHm }
+        )
+
+        val invoiceDateIso = if (headerSegmentedDT.dateIso.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) {
+            // Segmented isolated [TIME | YEAR | MONTH | DAY] read succeeded cleanly!
+            headerSegmentedDT.dateIso
         } else {
-            ProductDictionary.parseArabicDateTime(combinedAr, combinedLat).dateIso
+            val allDTs = mutableListOf(headerDT)
+            for (rp in rawPayments) {
+                allDTs.add(ProductDictionary.parseArabicDateTime(rp.createdArabic, rp.createdLatin))
+            }
+            val combinedAr = (listOf(headerDateArabic) + rawPayments.map { it.createdArabic }).joinToString(" ")
+            val combinedLat = (listOf(headerDateLatin) + rawPayments.map { it.createdLatin }).joinToString(" ")
+            val validDates = allDTs.map { it.dateIso }.filter { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }
+
+            if (validDates.isNotEmpty()) {
+                val counts = validDates.groupingBy { it }.eachCount()
+                val maxVotes = counts.values.maxOrNull() ?: 1
+                val topDates = counts.filterValues { it == maxVotes }.keys.toList()
+                val twoDigitTop = topDates.filter { (it.substring(8, 10).toIntOrNull() ?: 0) >= 10 }
+                when {
+                    twoDigitTop.size == 1 -> twoDigitTop.first()
+                    twoDigitTop.size > 1 -> if (headerDT.dateIso in twoDigitTop) headerDT.dateIso else twoDigitTop.first()
+                    headerDT.dateIso in topDates -> headerDT.dateIso
+                    else -> topDates.first()
+                }
+            } else {
+                ProductDictionary.parseArabicDateTime(combinedAr, combinedLat).dateIso
+            }
         }
         val invoiceTime = headerDT.timeHm.ifBlank {
-            allDTs.firstOrNull { it.timeHm.isNotBlank() }?.timeHm ?: ""
+            rawPayments.asSequence()
+                .map { ProductDictionary.parseArabicDateTime(it.createdArabic, it.createdLatin).timeHm }
+                .firstOrNull { it.isNotBlank() } ?: ""
         }
         val createdAt = when {
             invoiceDateIso.isNotBlank() && invoiceTime.isNotBlank() -> "$invoiceDateIso $invoiceTime"
@@ -562,6 +572,101 @@ class KartonaParser : PlatformParser {
             merchantFromDirectory = merchantFromDirectory,
             rawMerchantName = rawMerchantName
         )
+    }
+
+    /**
+     * Splits a Kartona date line horizontally into isolated [TIME] [YEAR] [MONTH] [DAY] boxes
+     * anchored on the 4-digit year (e.g. 2026), reads each box with its dedicated OCR engine
+     * (digits-only for TIME/YEAR/DAY, Arabic-only for MONTH), and discards the "أنشأ في :" label.
+     */
+    private fun parseSegmentedDateCrop(crop: Bitmap, ocr: OcrBridge): ParsedDateTime {
+        val segs = GridSlicer.findHorizontalSegments(crop, minGap = 2, inkDrop = 35f)
+        if (segs.size < 4) return ParsedDateTime("", "")
+
+        val yearRe = Regex("(20[23]\\d)")
+        var yearIdx = -1
+        var year = 0
+        for (i in segs.indices) {
+            val s = segs[i]
+            val sub = GridSlicer.cropCell(crop, max(0, s.left - 2), 0, min(crop.width, s.right + 3), crop.height, inset = 0)
+            val txt1 = ProductDictionary.toAsciiDigits(ocr.readLatin(sub))
+            val m1 = yearRe.find(txt1) ?: yearRe.find(ProductDictionary.toAsciiDigits(ocr.readDigitsStrict(sub)))
+            sub.recycle()
+            if (m1 != null) {
+                yearIdx = i
+                year = m1.groupValues[1].toInt()
+                break
+            }
+        }
+        if (yearIdx < 0 || year !in 2020..2035) return ParsedDateTime("", "")
+
+        // 1. TIME: everything to the left of YEAR
+        var timeHm = ""
+        if (yearIdx > 0) {
+            val tLeft = max(0, segs.first().left - 2)
+            val tRight = min(crop.width, segs[yearIdx - 1].right + 3)
+            if (tRight > tLeft + 4) {
+                val tCrop = GridSlicer.cropCell(crop, tLeft, 0, tRight, crop.height, inset = 0)
+                val tLat = ProductDictionary.toAsciiDigits(ocr.readLatin(tCrop))
+                timeHm = ProductDictionary.parseArabicDateTime("", tLat).timeHm
+                if (timeHm.isBlank()) {
+                    val tStrict = ProductDictionary.toAsciiDigits(ocr.readDigitsStrict(tCrop))
+                    timeHm = ProductDictionary.parseArabicDateTime("", tStrict).timeHm
+                }
+                tCrop.recycle()
+            }
+        }
+
+        // 2. DAY: first narrow 2-digit segment to the right of the Arabic month word
+        val yearW = max(1, segs[yearIdx].right - segs[yearIdx].left + 1)
+        val dayRe = Regex("(?<!\\d)(0[1-9]|[12]\\d|3[01])(?!\\d)")
+        var dayIdx = -1
+        var day = 0
+        val maxSearch = min(segs.size, yearIdx + 5)
+        for (j in (yearIdx + 2) until maxSearch) {
+            val s = segs[j]
+            val sw = s.right - s.left + 1
+            if (sw <= (yearW * 0.85f).toInt() + 2) {
+                val dCrop = GridSlicer.cropCell(crop, max(0, s.left - 1), 0, min(crop.width, s.right + 2), crop.height, inset = 0)
+                val dLat = ProductDictionary.toAsciiDigits(ocr.readLatin(dCrop)).replace(":", "")
+                val mDay = dayRe.find(dLat) ?: dayRe.find(ProductDictionary.toAsciiDigits(ocr.readDigitsStrict(dCrop)).replace(":", ""))
+                dCrop.recycle()
+                if (mDay != null) {
+                    dayIdx = j
+                    day = mDay.groupValues[1].toInt()
+                    break
+                }
+            }
+        }
+        if (dayIdx < 0 || day !in 1..31) return ParsedDateTime("", timeHm)
+
+        // 3. MONTH: isolated Arabic word strictly between YEAR and DAY (zero digits, zero label!)
+        val mLeft = (segs[yearIdx].right + 1).coerceIn(0, crop.width - 2)
+        val mRight = (segs[dayIdx].left - 1).coerceIn(mLeft + 1, crop.width)
+        var month = 0
+        if (mRight - mLeft >= 8) {
+            val mCrop = GridSlicer.cropCell(crop, mLeft, 0, mRight, crop.height, inset = 0)
+            val m1 = ocr.readArabicHeader(mCrop, singleLine = true, allowEnglish = false)
+            month = ProductDictionary.parseArabicMonth(m1)
+            if (month == 0) {
+                val m2 = ocr.readArabicBold(mCrop, singleLine = true)
+                month = ProductDictionary.parseArabicMonth("$m1 $m2")
+            }
+            if (month == 0) {
+                val m3 = ocr.readArabicDark(mCrop, singleLine = true)
+                month = ProductDictionary.parseArabicMonth("$m1 $m3")
+            }
+            if (month == 0) {
+                val m4 = ocr.readArabicSparse(mCrop)
+                month = ProductDictionary.parseArabicMonth("$m1 $m4")
+            }
+            mCrop.recycle()
+        }
+
+        val dateIso = if (month in 1..12) {
+            String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+        } else ""
+        return ParsedDateTime(dateIso, timeHm)
     }
 
     private fun normalizeDigitsText(text: String): String {

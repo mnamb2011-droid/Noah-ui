@@ -12,6 +12,7 @@ import kotlin.math.min
 import kotlin.math.pow
 
 data class RowBand(val top: Int, val bottom: Int)
+data class HSeg(val left: Int, val right: Int)
 
 data class SlicedTable(
     val header: RowBand,
@@ -313,6 +314,58 @@ object GridSlicer {
         }
         if (s != -1) blocks.add(RowBand(s, yEnd - 1))
         return blocks
+    }
+
+    fun findHorizontalSegments(bmp: Bitmap, minGap: Int = 2, inkDrop: Float = 35f): List<HSeg> {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 6 || h < 4) return emptyList()
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+
+        val hist = IntArray(256)
+        val lumas = FloatArray(w * h)
+        for (i in px.indices) {
+            val c = px[i]
+            val l = (((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF)) / 3f
+            lumas[i] = l
+            hist[l.toInt().coerceIn(0, 255)]++
+        }
+        val bgTarget = (px.size * 0.90f).toInt()
+        var acc = 0
+        var bg = 255f
+        for (v in 0..255) {
+            acc += hist[v]
+            if (acc >= bgTarget) { bg = v.toFloat(); break }
+        }
+        val thresh = (bg - inkDrop).coerceIn(140f, 240f)
+
+        val segs = mutableListOf<HSeg>()
+        var s = -1
+        var gap = 0
+        for (x in 0 until w) {
+            var hasInk = false
+            for (y in 0 until h) {
+                if (lumas[y * w + x] < thresh) { hasInk = true; break }
+            }
+            if (hasInk) {
+                if (s == -1) s = x
+                gap = 0
+            } else if (s != -1) {
+                gap++
+                if (gap >= minGap) {
+                    val end = x - gap
+                    if (end - s + 1 >= 3) segs.add(HSeg(s, end))
+                    s = -1
+                    gap = 0
+                }
+            }
+        }
+        if (s != -1) {
+            val end = w - 1 - gap
+            if (end - s + 1 >= 3) segs.add(HSeg(s, end))
+        }
+        return segs
     }
 
     fun cropCell(bmp: Bitmap, x1: Int, y1: Int, x2: Int, y2: Int, inset: Int = 2): Bitmap {

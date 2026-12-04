@@ -376,7 +376,6 @@ class ProductDictionary(val db: DatabaseHelper) {
 
         fun parseArabicDateTime(arabicRaw: String, latinRaw: String = ""): ParsedDateTime {
             val latinClean = toAsciiDigits(latinRaw.ifBlank { arabicRaw })
-                .replace("O", "0").replace("o", "0").replace("l", "1").replace("I", "1")
             val bothNums = "$latinClean ${toAsciiDigits(arabicRaw)}"
 
             var timeHm = ""
@@ -461,8 +460,6 @@ class ProductDictionary(val db: DatabaseHelper) {
                 .mapNotNull { it.groupValues[1].toIntOrNull() }
                 .firstOrNull { it in 1..31 } ?: 0
             val day = when {
-                latTwoDigit.any { it >= 10 } -> latTwoDigit.first { it >= 10 }
-                arTwoDigit.any { it >= 10 } -> arTwoDigit.first { it >= 10 }
                 latTwoDigit.isNotEmpty() -> latTwoDigit.first()
                 arTwoDigit.isNotEmpty() -> arTwoDigit.first()
                 latAny in 10..31 -> latAny
@@ -476,6 +473,33 @@ class ProductDictionary(val db: DatabaseHelper) {
             } else ""
 
             return ParsedDateTime(dateIso, timeHm)
+        }
+
+        fun parseArabicMonth(raw: String): Int {
+            val normAr = normalizeArabic(raw).lowercase()
+            if (normAr.isBlank()) return 0
+            for ((k, num) in ARABIC_MONTHS) {
+                if (normAr.contains(k)) return num
+            }
+            val rawWords = normAr.split(" ").filter { it.isNotBlank() }
+            val candWords = mutableListOf<String>()
+            for (i in rawWords.indices) {
+                if (rawWords[i].length >= 3) candWords.add(rawWords[i])
+                if (i + 1 < rawWords.size && rawWords[i].length <= 4 && rawWords[i + 1].length <= 4) {
+                    candWords.add(rawWords[i] + rawWords[i + 1])
+                }
+            }
+            var bestDist = 99
+            var month = 0
+            for (w in candWords) {
+                for ((k, num) in ARABIC_MONTHS) {
+                    if (k.length < 4) continue
+                    val d = levenshtein(w, k)
+                    val maxAllowed = if (k.length >= 5) 2 else 1
+                    if (d <= maxAllowed && d < bestDist) { bestDist = d; month = num }
+                }
+            }
+            return month
         }
 
         fun parseArabicDateToIso(rawDate: String): String = parseArabicDateTime(rawDate, "").dateIso
