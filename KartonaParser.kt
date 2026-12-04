@@ -219,7 +219,9 @@ class KartonaParser : PlatformParser {
             val amountCands: List<NumCand>,
             val status: String,
             val createdLatin: String,
-            val createdArabic: String
+            val createdArabic: String,
+            val updatedLatin: String = "",
+            val updatedArabic: String = ""
         )
         val rawPayments = mutableListOf<RawPayment>()
         layout.paymentTable?.let { pTbl ->
@@ -276,15 +278,20 @@ class KartonaParser : PlatformParser {
                         val sparseCreated = ocr.readArabicSparse(cCreated)
                         if (sparseCreated.isNotBlank()) createdAr = "$createdAr $sparseCreated".trim()
                     }
-                    if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank()) {
-                        val updAr = ocr.readArabicBold(cUpdated, singleLine = true)
-                        if (updAr.isNotBlank()) createdAr = "$createdAr $updAr".trim()
+                    val updatedLat = ocr.readLatin(cUpdated)
+                    var updatedAr = ocr.readArabic(cUpdated, singleLine = true)
+                    if (ProductDictionary.parseArabicDateTime(updatedAr, updatedLat).dateIso.isBlank()) {
+                        val updBold = ocr.readArabicBold(cUpdated, singleLine = true)
+                        if (updBold.isNotBlank()) updatedAr = "$updatedAr $updBold".trim()
+                    }
+                    if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank() && updatedAr.isNotBlank()) {
+                        createdAr = "$createdAr $updatedAr".trim()
                     }
 
                     cUpdated.recycle(); cCreated.recycle(); cStatus.recycle(); cAmount.recycle(); cMethod.recycle()
 
                     if (amtCands.any { it.value > 0.0 } || rawMethod.isNotBlank()) {
-                        rawPayments.add(RawPayment(method, amtCands, status, createdLat, createdAr))
+                        rawPayments.add(RawPayment(method, amtCands, status, createdLat, createdAr, updatedLat, updatedAr))
                     }
                 }
             }
@@ -295,21 +302,27 @@ class KartonaParser : PlatformParser {
         val allDTs = mutableListOf(headerDT)
         for (rp in rawPayments) {
             allDTs.add(ProductDictionary.parseArabicDateTime(rp.createdArabic, rp.createdLatin))
+            val updDT = ProductDictionary.parseArabicDateTime(rp.updatedArabic, rp.updatedLatin)
+            if (updDT.dateIso.isNotBlank()) allDTs.add(updDT)
         }
         // Also try combined Arabic + Latin across header & payments if individual passes only got partial components
-        val combinedAr = (listOf(headerDateArabic) + rawPayments.map { it.createdArabic }).joinToString(" ")
-        val combinedLat = (listOf(headerDateLatin) + rawPayments.map { it.createdLatin }).joinToString(" ")
+        val combinedAr = (listOf(headerDateArabic) + rawPayments.flatMap { listOf(it.createdArabic, it.updatedArabic) }).joinToString(" ")
+        val combinedLat = (listOf(headerDateLatin) + rawPayments.flatMap { listOf(it.createdLatin, it.updatedLatin) }).joinToString(" ")
         val validDates = allDTs.map { it.dateIso }.filter { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }
 
         val invoiceDateIso = if (validDates.isNotEmpty()) {
             val counts = validDates.groupingBy { it }.eachCount()
             val maxVotes = counts.values.maxOrNull() ?: 1
             val topDates = counts.filterValues { it == maxVotes }.keys.toList()
-            // On tie, prefer 2-digit day (10..31) over 1-digit day (01..09) since OCR drops leading digits (e.g. 31 -> 01)
-            topDates.maxByOrNull { d ->
-                val dayNum = d.substring(8, 10).toIntOrNull() ?: 0
-                if (dayNum >= 10) 100 + dayNum else dayNum
-            } ?: validDates.first()
+            // On tie: prefer 2-digit day (10..31) over 1-digit day (01..09) since OCR drops leading digits (e.g. 31 -> 01);
+            // when tied within the same digit class (e.g. 01 vs 02), trust the invoice header date first.
+            val twoDigitTop = topDates.filter { (it.substring(8, 10).toIntOrNull() ?: 0) >= 10 }
+            when {
+                twoDigitTop.size == 1 -> twoDigitTop.first()
+                twoDigitTop.size > 1 -> if (headerDT.dateIso in twoDigitTop) headerDT.dateIso else twoDigitTop.first()
+                headerDT.dateIso in topDates -> headerDT.dateIso
+                else -> topDates.first()
+            }
         } else {
             ProductDictionary.parseArabicDateTime(combinedAr, combinedLat).dateIso
         }
