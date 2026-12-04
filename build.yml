@@ -1,0 +1,206 @@
+name: Build KartonaScanPro Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Strip upload number prefixes if any
+        run: |
+          shopt -s nullglob
+          for f in [0-9]*-*; do
+            if [ -f "$f" ]; then
+              mv "$f" "${f#*-}"
+            fi
+          done
+
+      - name: Reconstruct Android Project Structure
+        run: |
+          mkdir -p app/src/main/java/com/kartonascan/app
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/assets/tessdata
+
+          mv root_build.gradle build.gradle
+          mv app_build.gradle app/build.gradle
+          mv AndroidManifest.xml app/src/main/AndroidManifest.xml
+          mv strings.xml app/src/main/res/values/strings.xml
+          mv themes.xml app/src/main/res/values/themes.xml
+          mv file_paths.xml app/src/main/res/xml/file_paths.xml
+          mv ic_launcher.xml app/src/main/res/drawable/ic_launcher.xml
+          mv app.html app/src/main/assets/app.html
+
+          mv PlatformParser.kt app/src/main/java/com/kartonascan/app/PlatformParser.kt
+          mv GridSlicer.kt app/src/main/java/com/kartonascan/app/GridSlicer.kt
+          mv OcrBridge.kt app/src/main/java/com/kartonascan/app/OcrBridge.kt
+          mv ProductDictionary.kt app/src/main/java/com/kartonascan/app/ProductDictionary.kt
+          mv KartonaParser.kt app/src/main/java/com/kartonascan/app/KartonaParser.kt
+          mv DatabaseHelper.kt app/src/main/java/com/kartonascan/app/DatabaseHelper.kt
+          mv ExcelExporter.kt app/src/main/java/com/kartonascan/app/ExcelExporter.kt
+          mv MainActivity.kt app/src/main/java/com/kartonascan/app/MainActivity.kt
+
+      - name: Resolve Valid Tesseract4Android Dependency
+        run: |
+          python3 - << 'PYEOF'
+          import json, re, sys, urllib.request, xml.etree.ElementTree as ET
+
+          def fetch_text(url, timeout=20):
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      if r.status == 200:
+                          return r.read().decode("utf-8", errors="ignore")
+              except Exception:
+                  return ""
+              return ""
+
+          def pom_exists(repo_base, group_id, artifact_id, version):
+              g_path = group_id.replace(".", "/")
+              url = f"{repo_base}/{g_path}/{artifact_id}/{version}/{artifact_id}-{version}.pom"
+              txt = fetch_text(url, timeout=25)
+              return "<project" in txt
+
+          def resolve_maven():
+              # 1. Check direct Maven Central candidates
+              candidates = [
+                  ("cz.adaptech.tesseract4android", "tesseract4android-standard"),
+                  ("cz.adaptech.tesseract4android", "tesseract4android-openmp"),
+                  ("cz.adaptech.tesseract4android", "tesseract4android"),
+                  ("cz.adaptech", "tesseract4android-standard"),
+                  ("cz.adaptech", "tesseract4android-openmp"),
+                  ("cz.adaptech", "tesseract4android"),
+                  ("cz.adaptech.android", "tesseract4android"),
+              ]
+              for g, a in candidates:
+                  g_path = g.replace(".", "/")
+                  meta_url = f"https://repo1.maven.org/maven2/{g_path}/{a}/maven-metadata.xml"
+                  xml_txt = fetch_text(meta_url)
+                  if not xml_txt:
+                      continue
+                  try:
+                      root = ET.fromstring(xml_txt)
+                      rel = root.findtext("./versioning/release")
+                      lat = root.findtext("./versioning/latest")
+                      vers = [v.text.strip() for v in root.findall("./versioning/versions/version") if v.text]
+                      ordered = []
+                      for v in [rel, lat] + list(reversed(vers)):
+                          if v and v not in ordered:
+                              ordered.append(v)
+                      for ver in ordered[:5]:
+                          if pom_exists("https://repo1.maven.org/maven2", g, a, ver):
+                              return f"{g}:{a}:{ver}", False
+                  except Exception as ex:
+                      print("Metadata parse warning:", ex)
+
+              # 2. Query Maven Central Search API for tesseract4android
+              raw = fetch_text("https://search.maven.org/solrsearch/select?q=tesseract4android&rows=10&wt=json")
+              if raw:
+                  try:
+                      docs = json.loads(raw).get("response", {}).get("docs", [])
+                      for d in docs:
+                          g, a, ver = d.get("g"), d.get("a"), d.get("latestVersion")
+                          if g and a and ver and "tesseract4android" in a.lower():
+                              if pom_exists("https://repo1.maven.org/maven2", g, a, ver):
+                                  return f"{g}:{a}:{ver}", False
+                  except Exception as ex:
+                      print("Maven search warning:", ex)
+              return None, False
+
+          def resolve_jitpack():
+              tags = []
+              raw = fetch_text("https://api.github.com/repos/adaptech-cz/Tesseract4Android/releases?per_page=5")
+              if raw:
+                  try:
+                      for rel in json.loads(raw):
+                          t = (rel.get("tag_name") or "").strip()
+                          if t:
+                              tags.append(t)
+                  except Exception:
+                      pass
+              for fallback_t in ["4.8.0", "4.7.0", "4.6.0", "4.5.0"]:
+                  if fallback_t not in tags:
+                      tags.append(fallback_t)
+
+              for tag in tags:
+                  for g, a in [
+                      ("com.github.adaptech-cz.Tesseract4Android", "tesseract4android"),
+                      ("com.github.adaptech-cz", "Tesseract4Android"),
+                  ]:
+                      if pom_exists("https://jitpack.io", g, a, tag):
+                          return f"{g}:{a}:{tag}", True
+              return f"com.github.adaptech-cz:Tesseract4Android:{tags[0]}", True
+
+          coord, need_jitpack = resolve_maven()
+          if not coord:
+              coord, need_jitpack = resolve_jitpack()
+
+          print("Resolved Tesseract4Android coordinate:", coord, "| JitPack:", need_jitpack)
+
+          if need_jitpack:
+              s_path = "settings.gradle"
+              s_txt = open(s_path, encoding="utf-8").read()
+              if "jitpack.io" not in s_txt:
+                  s_txt = re.sub(
+                      r"(dependencyResolutionManagement\s*\{.*?mavenCentral\(\))",
+                      r"\1\n        maven { url 'https://jitpack.io' }",
+                      s_txt,
+                      count=1,
+                      flags=re.S
+                  )
+                  open(s_path, "w", encoding="utf-8").write(s_txt)
+
+          g_path = "app/build.gradle"
+          g_txt = open(g_path, encoding="utf-8").read()
+          new_g_txt, count = re.subn(
+              r"implementation\s+['\"][^'\"]*[Tt]esseract4[Aa]ndroid[^'\"]*['\"]",
+              f"implementation '{coord}'",
+              g_txt
+          )
+          if count == 0:
+              sys.exit("ERROR: Could not find tesseract4android dependency line in app/build.gradle")
+          open(g_path, "w", encoding="utf-8").write(new_g_txt)
+          PYEOF
+          grep -i "tesseract4android" app/build.gradle
+
+      - name: Download Offline Arabic & English Tesseract LSTM Models
+        run: |
+          curl -fSL --retry 3 "https://github.com/tesseract-ocr/tessdata_best/raw/main/ara.traineddata" \
+            -o app/src/main/assets/tessdata/ara.traineddata \
+            || curl -fSL --retry 3 "https://github.com/tesseract-ocr/tessdata_fast/raw/main/ara.traineddata" \
+            -o app/src/main/assets/tessdata/ara.traineddata
+
+          curl -fSL --retry 3 "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" \
+            -o app/src/main/assets/tessdata/eng.traineddata
+
+          ls -lh app/src/main/assets/tessdata/
+          test $(stat -c%s app/src/main/assets/tessdata/ara.traineddata) -gt 500000
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload Compiled APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KartonaScanPro-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
