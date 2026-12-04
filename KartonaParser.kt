@@ -50,63 +50,87 @@ class KartonaParser : PlatformParser {
         val singleLineMaxH = max(16, (bmp.width * 0.032f).toInt())
 
         // ---------------- 1. PARSE HEADER ----------------
+        // Label-Anchored Right-Header Classification (immune to cropped logos or shifted blocks!)
         for ((idx, b) in rBlocks.withIndex()) {
-            if (idx == 0) continue
             val crop = GridSlicer.cropHeaderBlock(bmp, layout.headerSplitX, b.top, bmp.width, b.bottom)
             val isSingleLine = (b.bottom - b.top + 1) <= singleLineMaxH
+            val quickAr = ocr.readArabicHeader(crop, singleLine = isSingleLine, allowEnglish = false)
+            val normQuick = ProductDictionary.normalizeArabic(quickAr)
+            val quickLat = ocr.readLatin(crop)
+            val quickDigits = extractLongDigits(quickLat, minLen = 6)
 
-            when (idx) {
-                1 -> {
-                    val lat = ocr.readLatin(crop)
-                    orderId = extractLongDigits(lat, minLen = 6)
-                    if (orderId.length < 12) {
+            val looksLikePhoneDigits = quickLat.contains("+20") || Regex("^201[0125]\\d{8}$").matches(quickDigits) ||
+                Regex("^01[0125]\\d{8}$").matches(quickDigits)
+            val looksLikeDate = Regex("20[23]\\d").containsMatchIn(ProductDictionary.toAsciiDigits(quickLat)) ||
+                normQuick.contains("انشا") || normQuick.contains("انشأ")
+
+            val role = when {
+                (normQuick.contains("طلبيه") && !normQuick.contains("حاله")) ||
+                    (idx <= 1 && quickDigits.length >= 9 && !looksLikePhoneDigits && !normQuick.contains("الهاتف") && !normQuick.contains("التاجر")) -> "orderId"
+                normQuick.contains("الهاتف") || normQuick.contains("المستخدم") || looksLikePhoneDigits -> "phone"
+                normQuick.contains("كود") || normQuick.contains("النظام") || normQuick.contains("الداخلي") -> "merchantCode"
+                (normQuick.contains("التاجر") || normQuick.contains("الناجر") || normQuick.contains("التاحر") || normQuick.contains("تاجر")) &&
+                    !normQuick.contains("كود") && !normQuick.contains("النظام") -> "merchantName"
+                normQuick.contains("الاجمالي") || normQuick.contains("الاساسي") -> "basicTotal"
+                looksLikeDate -> "date"
+                normQuick.contains("حاله") || normQuick.contains("مؤكد") -> "status"
+                rBlocks.size >= 8 && idx == 1 && orderId.isBlank() && !looksLikePhoneDigits -> "orderId"
+                rBlocks.size >= 8 && idx == 2 && merchantName.isBlank() -> "merchantName"
+                rBlocks.size >= 8 && idx == 3 && phone.isBlank() -> "phone"
+                rBlocks.size >= 8 && idx == 4 && merchantCode.isBlank() -> "merchantCode"
+                rBlocks.size >= 8 && idx == 5 && basicTotalCands.isEmpty() -> "basicTotal"
+                rBlocks.size >= 8 && idx == 6 && headerSegmentedDT.dateIso.isBlank() && headerDateLatin.isBlank() -> "date"
+                rBlocks.size >= 8 && idx == 7 -> "status"
+                else -> "skip"
+            }
+
+            when (role) {
+                "orderId" -> {
+                    var candId = quickDigits
+                    if (candId.length < 12) {
                         val strict = extractLongDigits(ocr.readDigitsStrict(crop), minLen = 6)
-                        if (strict.length > orderId.length) orderId = strict
+                        if (strict.length > candId.length && !Regex("^201[0125]\\d{8}$").matches(strict)) {
+                            candId = strict
+                        }
+                    }
+                    if (candId.isNotBlank() && !Regex("^201[0125]\\d{8}$").matches(candId)) {
+                        orderId = candId
                     }
                 }
-                2 -> {
-                    val arabic = ocr.readArabicHeader(crop, singleLine = isSingleLine, allowEnglish = false)
+                "merchantName" -> {
                     rawMerchantName = stripLabelSmart(
-                        arabic,
+                        quickAr,
                         listOf("التاجر", "الناجر", "التاحر", "الناحر", "تاجر", "ناجر", "التاجو")
                     )
                     merchantName = cleanHeaderText(rawMerchantName)
                 }
-                3 -> {
-                    val lat = ocr.readLatin(crop)
-                    phone = ProductDictionary.normalizeEgyptianPhone(lat)
-                    if (!ProductDictionary.isValidEgyptianMobile(phone)) {
-                        // Pass 2: Strict digit-only Tesseract pass!
+                "phone" -> {
+                    var p = ProductDictionary.normalizeEgyptianPhone(quickLat)
+                    if (!ProductDictionary.isValidEgyptianMobile(p)) {
                         val strict = ocr.readDigitsStrict(crop)
                         val p2 = ProductDictionary.normalizeEgyptianPhone(strict)
-                        if (ProductDictionary.isValidEgyptianMobile(p2)) {
-                            phone = p2
-                        } else if (p2.length > phone.length) {
-                            phone = p2
-                        }
+                        if (ProductDictionary.isValidEgyptianMobile(p2) || p2.length > p.length) p = p2
                     }
+                    if (p.isNotBlank()) phone = p
                 }
-                4 -> {
-                    val lat = ocr.readLatin(crop)
-                    // Fallback: if block 3 missed phone, check if phone shifted to block 4
+                "merchantCode" -> {
                     if (!ProductDictionary.isValidEgyptianMobile(phone)) {
-                        val maybePhone = ProductDictionary.normalizeEgyptianPhone(lat)
+                        val maybePhone = ProductDictionary.normalizeEgyptianPhone(quickLat)
                         if (ProductDictionary.isValidEgyptianMobile(maybePhone)) {
                             phone = maybePhone
                         } else {
-                            merchantCode = extractLongDigits(lat, minLen = 2)
+                            merchantCode = extractLongDigits(quickLat, minLen = 2)
                         }
                     } else {
-                        merchantCode = extractLongDigits(lat, minLen = 2)
+                        merchantCode = extractLongDigits(quickLat, minLen = 2)
                     }
                 }
-                5 -> basicTotalCands = parseMoneyCandidates(ocr.readLatin(crop))
-                6 -> {
-                    // Pass 1: Dedicated Segmented Date Engine (isolates TIME | YEAR | MONTH | DAY with zero cross-bleed!)
+                "basicTotal" -> basicTotalCands = parseMoneyCandidates(quickLat)
+                "date" -> {
                     headerSegmentedDT = parseSegmentedDateCrop(crop, ocr)
                     if (headerSegmentedDT.dateIso.isBlank() || headerSegmentedDT.timeHm.isBlank()) {
-                        headerDateLatin = ocr.readLatin(crop)
-                        headerDateArabic = ocr.readArabicHeader(crop, singleLine = true, allowEnglish = false)
+                        headerDateLatin = quickLat
+                        headerDateArabic = quickAr
                         if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
                             val boldDateAr = ocr.readArabicBold(crop, singleLine = true)
                             if (boldDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $boldDateAr".trim()
@@ -121,9 +145,8 @@ class KartonaParser : PlatformParser {
                         }
                     }
                 }
-                7 -> {
-                    val arabic = ocr.readArabicHeader(crop, singleLine = true, allowEnglish = false)
-                    orderStatus = stripLabelSmart(arabic, listOf("حالة الطلبية", "حاله الطلبيه", "حالة", "الطلبية"))
+                "status" -> {
+                    orderStatus = stripLabelSmart(quickAr, listOf("حالة الطلبية", "حاله الطلبيه", "حالة", "الطلبية"))
                         .ifBlank { "مؤكد" }
                 }
             }
@@ -151,34 +174,40 @@ class KartonaParser : PlatformParser {
         for ((idx, b) in lBlocks.withIndex()) {
             val crop = GridSlicer.cropHeaderBlock(bmp, 0, b.top, layout.headerSplitX, b.bottom)
             val isSingleLine = (b.bottom - b.top + 1) <= singleLineMaxH
+            val latinCheck = ocr.readLatin(crop)
+            val hasEnglishWords = Regex("[A-Za-z]{4,}").containsMatchIn(latinCheck)
+            val arabic = ocr.readArabicHeader(crop, singleLine = isSingleLine, allowEnglish = hasEnglishWords)
+            val normL = ProductDictionary.normalizeArabic(arabic)
 
-            when (idx) {
-                0 -> {
-                    val arabic = ocr.readArabicHeader(crop, singleLine = isSingleLine, allowEnglish = false)
-                    supplierName = normalizeSupplierName(
-                        stripLabelSmart(arabic, listOf("المورد", "الموود", "المور", "مورد"))
-                    )
-                }
-                1 -> {
-                    val latinCheck = ocr.readLatin(crop)
-                    val hasEnglishWords = Regex("[A-Za-z]{4,}").containsMatchIn(latinCheck)
-                    val arabic = ocr.readArabicHeader(crop, singleLine = isSingleLine, allowEnglish = hasEnglishWords)
-                    branchAddress = cleanHeaderText(
-                        stripLabelSmart(arabic, listOf("عنوان الفرع", "عنوان الفوع", "عنوان", "الفرع"))
-                    )
-                }
-                2 -> {
-                    val arabic = ocr.readArabicHeader(crop, singleLine = isSingleLine, allowEnglish = false)
-                    preferredDeliveryTime = cleanHeaderText(
-                        stripLabelSmart(arabic, listOf("وقت التوصيل المفضل", "وقت التوصيل", "التوصيل المفضل", "المفضل"))
-                    )
-                }
-                3 -> netTotalCands = parseMoneyCandidates(ocr.readLatin(crop))
-                4 -> discountCands = parseMoneyCandidates(ocr.readLatin(crop))
-                5 -> {
-                    val arabic = ocr.readArabicHeader(crop, singleLine = isSingleLine, allowEnglish = false)
-                    notes = cleanHeaderText(stripLabelSmart(arabic, listOf("ملاحظات", "ملاحظه", "ملاحظ")))
-                }
+            val lRole = when {
+                normL.contains("المورد") || normL.contains("الموود") || normL.contains("شركه الهدي") -> "supplier"
+                normL.contains("عنوان") || normL.contains("الفرع") -> "address"
+                normL.contains("وقت التوصيل") || normL.contains("المفضل") -> "deliveryTime"
+                normL.contains("الصافي") || normL.contains("الاساسي") || normL.contains("الاجمالي") -> "netTotal"
+                normL.contains("الخصم") || normL.contains("قيمه") -> "discount"
+                normL.contains("ملاحظ") -> "notes"
+                idx == 0 && supplierName.isBlank() -> "supplier"
+                idx == 1 && branchAddress.isBlank() -> "address"
+                idx == 2 && preferredDeliveryTime.isBlank() -> "deliveryTime"
+                idx == 3 && netTotalCands.isEmpty() -> "netTotal"
+                idx == 4 && discountCands.isEmpty() -> "discount"
+                idx == 5 && notes.isBlank() -> "notes"
+                else -> "skip"
+            }
+
+            when (lRole) {
+                "supplier" -> supplierName = normalizeSupplierName(
+                    stripLabelSmart(arabic, listOf("المورد", "الموود", "المور", "مورد"))
+                )
+                "address" -> branchAddress = cleanHeaderText(
+                    stripLabelSmart(arabic, listOf("عنوان الفرع", "عنوان الفوع", "عنوان", "الفرع"))
+                )
+                "deliveryTime" -> preferredDeliveryTime = cleanHeaderText(
+                    stripLabelSmart(arabic, listOf("وقت التوصيل المفضل", "وقت التوصيل", "التوصيل المفضل", "المفضل"))
+                )
+                "netTotal" -> netTotalCands = parseMoneyCandidates(latinCheck)
+                "discount" -> discountCands = parseMoneyCandidates(latinCheck)
+                "notes" -> notes = cleanHeaderText(stripLabelSmart(arabic, listOf("ملاحظات", "ملاحظه", "ملاحظ")))
             }
             crop.recycle()
         }
@@ -466,6 +495,11 @@ class KartonaParser : PlatformParser {
         var basicTotal = pickClosestOrBest(basicTotalCands, target = if (itemsSum > 0.0) itemsSum else netTotal)
         if (netTotal <= 0.0 && basicTotal > 0.0) netTotal = basicTotal
         if (basicTotal <= 0.0 && netTotal > 0.0) basicTotal = netTotal
+        // Recover severely misread header netTotal (e.g. 11.00 when itemsSum is 6,343.00) if all rows are valid
+        if (items.isNotEmpty() && items.all { it.mathOk } && expectedNet > 50.0 && (netTotal <= 0.0 || netTotal < expectedNet * 0.25)) {
+            netTotal = expectedNet
+            basicTotal = itemsSum
+        }
         // Snap small dropped cents (e.g. 2585 vs 2585.25) when all rows are mathematically valid,
         // while preserving explicit printed fractional cents within ±0.05 (Kartona line-rounding variance)
         val netHasFractionalCents = abs(netTotal - round(netTotal)) >= 0.005
@@ -854,6 +888,22 @@ class KartonaParser : PlatformParser {
             }
         }
 
+        // Recovery 5: Decimal-shifted Total (e.g. 5.8 -> 580) paired with dropped leading Price digit (e.g. 16 -> 116)
+        if (q >= 1.0 && p > 0.0 && t > 0.0) {
+            val tMults = listOf(t, round2(t * 10.0), round2(t * 100.0))
+            val pCands = mutableListOf(p)
+            if (p < 100.0) {
+                for (lead in listOf(100.0, 200.0, 300.0, 400.0, 500.0)) pCands.add(round2(lead + p))
+            }
+            for (candT in tMults) {
+                for (candP in pCands) {
+                    if (abs(q * candP - candT) <= 0.06 && isPricePlausible(candP, catalogAvgPrice)) {
+                        return Triple(q, candP, candT)
+                    }
+                }
+            }
+        }
+
         return best
     }
 
@@ -966,6 +1016,7 @@ class KartonaParser : PlatformParser {
         val n = ProductDictionary.normalizeArabic(raw)
         return when {
             n.contains("شرنك") || n.contains("شرن") -> "شرنك"
+            n.contains("قطع") || n.contains("قطعه") -> "قطعة"
             n.contains("علب") -> "علبة"
             n.contains("باك") -> "باكت"
             else -> "كرتونة"
