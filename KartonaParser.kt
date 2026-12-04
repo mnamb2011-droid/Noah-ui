@@ -369,10 +369,17 @@ class KartonaParser : PlatformParser {
             PaymentEntry(rp.method, amt, "قيد الانتظار", createdAt, createdAt)
         }.toMutableList()
 
-        // If ONLY Kartona credit row was sliced and remaining balance is missing (e.g. 20 out of 2059), recover remainder!
-        if (payments.size == 1 && payments[0].method.contains("رصيد") && targetPaySum > payments[0].amount + 1.0) {
-            val rem = round2(targetPaySum - payments[0].amount)
-            payments.add(PaymentEntry("نقداً", rem, "قيد الانتظار", createdAt, createdAt))
+        // Recover missing payment remainder (e.g. Kartona credit 20 out of 2059 when 2nd row was dropped or read as 0!)
+        val prePaySum = round2(payments.sumOf { it.amount })
+        if (targetPaySum > prePaySum + 1.0) {
+            val rem = round2(targetPaySum - prePaySum)
+            val zeroNonCreditIdx = payments.indexOfFirst { !it.method.contains("رصيد") && it.amount <= 0.01 }
+            if (zeroNonCreditIdx >= 0) {
+                val p0 = payments[zeroNonCreditIdx]
+                payments[zeroNonCreditIdx] = p0.copy(amount = rem)
+            } else if (payments.isNotEmpty() && payments.all { it.method.contains("رصيد") }) {
+                payments.add(PaymentEntry("نقداً", rem, "قيد الانتظار", createdAt, createdAt))
+            }
         }
 
         val paymentsSum = round2(payments.sumOf { it.amount })
