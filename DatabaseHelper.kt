@@ -31,7 +31,7 @@ data class MerchantProfile(
  * - 3-tier `findMerchantSmart()` (exact phone -> 1-digit Hamming phone rescue -> merchant name fallback)
  * - Bulk `importMerchantsList()` & `importProductsList()` for Excel/CSV/JSON database imports!
  */
-class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan_pro.db", null, 5) {
+class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan_pro.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
@@ -128,6 +128,29 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan
                 branch_address TEXT DEFAULT '',
                 preferred_delivery_time TEXT DEFAULT '',
                 supplier_name TEXT DEFAULT ''
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS ocr_error_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                log_key TEXT UNIQUE NOT NULL,
+                error_type TEXT NOT NULL,
+                order_id TEXT DEFAULT '',
+                raw_text TEXT DEFAULT '',
+                fixed_text TEXT DEFAULT '',
+                ocr_qty REAL DEFAULT 0,
+                fixed_qty REAL DEFAULT 0,
+                ocr_price REAL DEFAULT 0,
+                fixed_price REAL DEFAULT 0,
+                ocr_total REAL DEFAULT 0,
+                fixed_total REAL DEFAULT 0,
+                ocr_pieces INTEGER DEFAULT 0,
+                fixed_pieces INTEGER DEFAULT 0,
+                details TEXT DEFAULT '',
+                hit_count INTEGER DEFAULT 1,
+                first_seen INTEGER DEFAULT 0,
+                last_seen INTEGER DEFAULT 0
             )
         """.trimIndent())
     }
@@ -232,6 +255,9 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan
             } catch (_: Exception) {}
 
             seedVerifiedMerchantsAndAliases(db)
+        }
+        if (oldVersion < 6) {
+            createV2Tables(db)
         }
     }
 
@@ -741,6 +767,143 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan
         return null
     }
 
+    fun resolveAliasFuzzy(rawNorm: String, inputSize: String = ""): String? {
+        if (!ProductDictionary.isSafeAliasKey(rawNorm)) return null
+        var bestTarget: String? = null
+        var bestSim = 0.0
+        readableDatabase.rawQuery("SELECT raw_norm, canonical_name FROM product_aliases", null).use { c ->
+            while (c.moveToNext()) {
+                val k = c.getString(0) ?: continue
+                val target = c.getString(1) ?: continue
+                val kSize = ProductDictionary.extractSizeNumber(k)
+                if (inputSize.isNotBlank() && kSize.isNotBlank() && inputSize != kSize) continue
+                val sim = ProductDictionary.textSimilarity(rawNorm, k)
+                if (sim >= 0.82 && sim > bestSim) {
+                    bestSim = sim
+                    bestTarget = target
+                }
+            }
+        }
+        return bestTarget
+    }
+
+    // ---------------- OCR ERROR & CORRECTION LOGS ----------------
+    fun logOcrCorrectionFromJson(json: JSONObject): Boolean {
+        val errorType = json.optString("errorType", "UNMATCHED_PRODUCT").trim().ifBlank { "UNMATCHED_PRODUCT" }
+        val orderId = json.optString("orderId", "").trim()
+        val rawText = json.optString("rawText", "").trim()
+        val fixedText = json.optString("fixedText", "").trim()
+        val ocrQty = json.optDouble("ocrQty", 0.0)
+        val fixedQty = json.optDouble("fixedQty", 0.0)
+        val ocrPrice = json.optDouble("ocrPrice", 0.0)
+        val fixedPrice = json.optDouble("fixedPrice", 0.0)
+        val ocrTotal = json.optDouble("ocrTotal", 0.0)
+        val fixedTotal = json.optDouble("fixedTotal", 0.0)
+        val ocrPieces = json.optInt("ocrPieces", 0)
+        val fixedPieces = json.optInt("fixedPieces", 0)
+        val details = json.optString("details", "").trim()
+        val now = System.currentTimeMillis()
+
+        val rawNorm = ProductDictionary.normalizeForAlias(rawText).ifBlank { rawText.lowercase() }
+        val fixedNorm = ProductDictionary.normalizeForAlias(fixedText).ifBlank { fixedText.lowercase() }
+        val logKey = "$errorType||$rawNorm||$fixedNorm"
+        val db = writableDatabase
+
+        var existingHits = 0
+        db.rawQuery("SELECT hit_count FROM ocr_error_logs WHERE log_key = ? LIMIT 1", arrayOf(logKey)).use { c ->
+            if (c.moveToFirst()) existingHits = c.getInt(0)
+        }
+
+        return if (existingHits > 0) {
+            val cv = ContentValues().apply {
+                put("hit_count", existingHits + 1)
+                put("last_seen", now)
+                if (orderId.isNotBlank()) put("order_id", orderId)
+                if (details.isNotBlank()) put("details", details)
+                put("ocr_qty", ocrQty); put("fixed_qty", fixedQty)
+                put("ocr_price", ocrPrice); put("fixed_price", fixedPrice)
+                put("ocr_total", ocrTotal); put("fixed_total", fixedTotal)
+                put("ocr_pieces", ocrPieces); put("fixed_pieces", fixedPieces)
+            }
+            db.update("ocr_error_logs", cv, "log_key = ?", arrayOf(logKey)) > 0
+        } else {
+            val cv = ContentValues().apply {
+                put("log_key", logKey)
+                put("error_type", errorType)
+                put("order_id", orderId)
+                put("raw_text", rawText)
+                put("fixed_text", fixedText)
+                put("ocr_qty", ocrQty); put("fixed_qty", fixedQty)
+                put("ocr_price", ocrPrice); put("fixed_price", fixedPrice)
+                put("ocr_total", ocrTotal); put("fixed_total", fixedTotal)
+                put("ocr_pieces", ocrPieces); put("fixed_pieces", fixedPieces)
+                put("details", details)
+                put("hit_count", json.optInt("hitCount", 1).coerceAtLeast(1))
+                put("first_seen", json.optLong("firstSeen", now))
+                put("last_seen", json.optLong("lastSeen", now))
+            }
+            db.insertWithOnConflict("ocr_error_logs", null, cv, SQLiteDatabase.CONFLICT_REPLACE) != -1L
+        }
+    }
+
+    fun getOcrErrorLogsJson(): JSONArray {
+        val arr = JSONArray()
+        readableDatabase.rawQuery(
+            "SELECT error_type, order_id, raw_text, fixed_text, ocr_qty, fixed_qty, ocr_price, fixed_price, ocr_total, fixed_total, ocr_pieces, fixed_pieces, details, hit_count, first_seen, last_seen FROM ocr_error_logs ORDER BY hit_count DESC, last_seen DESC LIMIT 500",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                arr.put(JSONObject().apply {
+                    put("errorType", c.getString(0) ?: "")
+                    put("orderId", c.getString(1) ?: "")
+                    put("rawText", c.getString(2) ?: "")
+                    put("fixedText", c.getString(3) ?: "")
+                    put("ocrQty", c.getDouble(4))
+                    put("fixedQty", c.getDouble(5))
+                    put("ocrPrice", c.getDouble(6))
+                    put("fixedPrice", c.getDouble(7))
+                    put("ocrTotal", c.getDouble(8))
+                    put("fixedTotal", c.getDouble(9))
+                    put("ocrPieces", c.getInt(10))
+                    put("fixedPieces", c.getInt(11))
+                    put("details", c.getString(12) ?: "")
+                    put("hitCount", c.getInt(13))
+                    put("firstSeen", c.getLong(14))
+                    put("lastSeen", c.getLong(15))
+                })
+            }
+        }
+        return arr
+    }
+
+    fun getOcrErrorLogsCount(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM ocr_error_logs", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun clearOcrErrorLogs(): Boolean {
+        writableDatabase.delete("ocr_error_logs", null, null)
+        return true
+    }
+
+    fun exportOcrErrorLogsJson(): String {
+        val logs = getOcrErrorLogsJson()
+        var totalHits = 0
+        for (i in 0 until logs.length()) totalHits += logs.getJSONObject(i).optInt("hitCount", 1)
+        val root = JSONObject().apply {
+            put("app", "KartonaScanPro")
+            put("reportType", "OCR_ERROR_DIAGNOSTICS")
+            put("version", 6)
+            put("exportedAt", System.currentTimeMillis())
+            put("uniquePatterns", logs.length())
+            put("totalOccurrences", totalHits)
+            put("learnedAliasesCount", getAliasesCount())
+            put("ocrErrorLogs", logs)
+        }
+        return root.toString(2)
+    }
+
     fun learnAlias(rawName: String, canonicalName: String): Boolean {
         val key = ProductDictionary.normalizeForAlias(rawName)
         val target = canonicalName.trim()
@@ -960,6 +1123,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan
             while (c.moveToNext()) aliasesObj.put(c.getString(0), c.getString(1))
         }
         root.put("aliases", aliasesObj)
+        root.put("ocrErrorLogs", getOcrErrorLogsJson())
         return root.toString(2)
     }
 
@@ -992,6 +1156,12 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan
         val merchants = root.optJSONArray("merchants")
         if (merchants != null) {
             for (i in 0 until merchants.length()) saveMerchantFromJson(merchants.getJSONObject(i), updateExistingInvoices = false)
+        }
+        val errLogs = root.optJSONArray("ocrErrorLogs")
+        if (errLogs != null) {
+            for (i in 0 until errLogs.length()) {
+                try { logOcrCorrectionFromJson(errLogs.getJSONObject(i)) } catch (_: Exception) {}
+            }
         }
         val invs = root.optJSONArray("invoices")
         if (invs != null) {

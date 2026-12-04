@@ -449,6 +449,34 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun logOcrCorrection(logJsonStr: String): Boolean = try {
+            db.logOcrCorrectionFromJson(JSONObject(logJsonStr))
+        } catch (_: Exception) { false }
+
+        @JavascriptInterface
+        fun getOcrErrorLogs(): String = db.getOcrErrorLogsJson().toString()
+
+        @JavascriptInterface
+        fun getOcrErrorLogsCount(): Int = db.getOcrErrorLogsCount()
+
+        @JavascriptInterface
+        fun clearOcrErrorLogs(): Boolean = db.clearOcrErrorLogs()
+
+        @JavascriptInterface
+        fun exportOcrErrorLogs() {
+            scope.launch {
+                try {
+                    val dir = File(cacheDir, "exports").apply { mkdirs() }
+                    val file = File(dir, "KartonaScan_OCR_Errors_${System.currentTimeMillis()}.json")
+                    FileOutputStream(file).use { it.write(db.exportOcrErrorLogsJson().toByteArray(Charsets.UTF_8)) }
+                    runOnUiThread { shareFile(file, "application/json", "تصدير سجل أخطاء المسح JSON") }
+                } catch (e: Exception) {
+                    runOnUiThread { Toast.makeText(this@MainActivity, "فشل تصدير سجل الأخطاء: ${e.message}", Toast.LENGTH_LONG).show() }
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun printHtml(jobTitle: String, html: String) {
             runOnUiThread {
                 val printWeb = WebView(this@MainActivity)

@@ -773,13 +773,14 @@
     </div>
 
     <div id="queueSummaryBar" class="card" style="display:none; padding:12px 14px;">
-      <div class="row" style="justify-content:space-between;">
+      <div class="row" style="justify-content:space-between; align-items:center;">
         <div id="queueStats" style="font-weight:800;"></div>
         <div class="row">
           <button class="btn btn-ok btn-sm" onclick="saveAllValidQueue()">✅ حفظ كل السليم</button>
           <button class="btn btn-ghost btn-sm" onclick="clearQueue()">مسح</button>
         </div>
       </div>
+      <div id="queueErrorCounterBar" style="margin-top:9px;"></div>
     </div>
 
     <div id="reviewQueue"></div>
@@ -1025,6 +1026,16 @@
             <div class="st-t">تبديل المظهر</div>
             <div class="st-s">داكن / فاتح</div>
           </div>
+          <div class="setting-tile" style="grid-column:span 2; flex-direction:row; justify-content:space-between; padding:12px 14px; text-align:right;" onclick="openSettingsPanel('ocrlogs')">
+            <div class="row" style="gap:10px; flex-wrap:nowrap;">
+              <div class="st-ico" id="stIco-ocrlogs" style="margin:0;"></div>
+              <div>
+                <div class="st-t">سجل أخطاء وتصحيحات المسح (OCR)</div>
+                <div class="st-s" id="stOcrErrSub">0 خطأ مسجل — تصدير JSON للتحليل</div>
+              </div>
+            </div>
+            <span class="badge b-warn">تصدير 📤</span>
+          </div>
         </div>
       </div>
 
@@ -1128,6 +1139,20 @@
           <button class="btn btn-primary btn-full" onclick="doExportBackup()">⬇️ تصدير نسخة احتياطية كاملة JSON</button>
           <button class="btn btn-ghost btn-full" onclick="doImportBackup()">⬆️ استعادة نسخة احتياطية</button>
         </div>
+      </div>
+
+      <!-- Panel: OCR ERROR LOGS -->
+      <div id="settingsPanel-ocrlogs" style="display:none;">
+        <div class="card" style="margin-bottom:10px;">
+          <p style="margin:0 0 10px; font-size:12px; color:var(--muted);">
+            يسجل هذا السجل تلقائياً كل خطأ قراءة OCR قمت بتصحيحه مع عدد مرات تكراره. يمكنك تصديره كملف JSON خفيف وإرساله لتحسين دقة المسح نهائياً.
+          </p>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" style="flex:1;" onclick="doExportOcrErrorLogs()">📤 تصدير سجل الأخطاء (JSON)</button>
+            <button class="btn btn-danger btn-sm" onclick="doClearOcrErrorLogs()">🗑️ مسح السجل</button>
+          </div>
+        </div>
+        <div id="ocrErrorLogsList"></div>
       </div>
     </div>
   </div>
@@ -1326,7 +1351,8 @@ function initStatic3DIcons() {
     'stIco-catalog': 'catalog',
     'stIco-merge': 'merge',
     'stIco-backup': 'backup',
-    'stIco-theme': 'theme'
+    'stIco-theme': 'theme',
+    'stIco-ocrlogs': 'scan'
   };
   Object.keys(map).forEach(id => {
     const el = document.getElementById(id);
@@ -1598,25 +1624,27 @@ function openSettingsHub() {
 function closeSettingsHub() { document.getElementById('settingsModal').classList.remove('open'); }
 function showSettingsMenu() {
   document.getElementById('settingsMenuView').style.display = 'block';
-  ['importdb','catalog','merge','merchants','backup'].forEach(p => document.getElementById('settingsPanel-' + p).style.display = 'none');
+  ['importdb','catalog','merge','merchants','backup','ocrlogs'].forEach(p => { const el=document.getElementById('settingsPanel-' + p); if(el) el.style.display = 'none'; });
   document.getElementById('settingsBackBtn').style.display = 'none';
   document.getElementById('settingsModalTitle').textContent = '⚙️ الإعدادات والأدوات';
 }
 function openSettingsPanel(panel) {
   document.getElementById('settingsMenuView').style.display = 'none';
-  ['importdb','catalog','merge','merchants','backup'].forEach(p => document.getElementById('settingsPanel-' + p).style.display = (p === panel) ? 'block' : 'none');
+  ['importdb','catalog','merge','merchants','backup','ocrlogs'].forEach(p => { const el=document.getElementById('settingsPanel-' + p); if(el) el.style.display = (p === panel) ? 'block' : 'none'; });
   const titles = {
     importdb: '📥 استيراد قواعد البيانات (تجار / منتجات)',
     catalog: '📚 كتالوج الأصناف وأسعار الشراء',
     merge: '🔀 دمج الأصناف المكررة',
     merchants: '🏪 سجل التجار وفرز التليفونات',
-    backup: '💾 النسخ الاحتياطي والاستعادة'
+    backup: '💾 النسخ الاحتياطي والاستعادة',
+    ocrlogs: '🐞 سجل أخطاء وتصحيحات المسح (OCR)'
   };
   document.getElementById('settingsModalTitle').textContent = titles[panel] || '⚙️ الإعدادات';
   document.getElementById('settingsBackBtn').style.display = 'inline-flex';
   if (panel === 'merge') renderMergeSelectors();
   if (panel === 'merchants') renderMerchants();
   if (panel === 'catalog') renderDictionary();
+  if (panel === 'ocrlogs') renderOcrErrorLogs();
 }
 
 function analyzeSelectedInvoices() {
@@ -1652,6 +1680,11 @@ function loadAllData() {
   document.getElementById('headerSubStats').textContent = `${invoices.length} فاتورة • ${merchants.length} تاجر • ${catalogItems.length} صنف`;
   document.getElementById('stCatSub').textContent = `${catalogItems.length} صنف رسمي`;
   document.getElementById('stMerSub').textContent = `${merchants.length} تاجر معتمد`;
+  const errCntEl = document.getElementById('stOcrErrSub');
+  if (errCntEl && hasBridge() && AndroidBridge.getOcrErrorLogsCount) {
+    const ec = AndroidBridge.getOcrErrorLogsCount();
+    errCntEl.textContent = `${ec} نمط خطأ مسجل — تصدير JSON للتحليل`;
+  }
 
   renderQuickTally();
   renderArchive();
@@ -1664,6 +1697,196 @@ function loadAllData() {
   renderMerchants();
   renderDictionary();
   updateHomeDashboardExtras();
+}
+
+
+// =========================================================================
+// OCR ERROR COUNTER, BATCH AUTO-CASCADE & ERROR LOGGING ENGINE
+// =========================================================================
+let batchPeakErrors = 0;
+
+function normArJS(s) {
+  return String(s || '')
+    .replace(/[٠-٩]/g, c => String(c.charCodeAt(0) - 0x0660))
+    .replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/[\u064B-\u0652\u0640]/g, '')
+    .replace(/[^\u0600-\u06FFa-zA-Z0-9.\s]/g, ' ')
+    .replace(/\s+/g, ' ').trim().toLowerCase();
+}
+function extractSizeJS(s) {
+  const m = String(s || '').replace(/[٠-٩]/g, c => String(c.charCodeAt(0) - 0x0660))
+    .match(/(1\.5|550|600|400|360|350|300|250|200|\b[12]\b)/);
+  return m ? m[1] : '';
+}
+function strSimJS(aRaw, bRaw) {
+  const a = normArJS(aRaw), b = normArJS(bRaw);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const m = a.length, n = b.length;
+  const dp = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0]; dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  const lev = 1 - dp[n] / Math.max(1, m, n);
+  const tA = new Set(a.split(' ').filter(w => w.length >= 2));
+  const tB = new Set(b.split(' ').filter(w => w.length >= 2));
+  let inter = 0; tA.forEach(w => { if (tB.has(w)) inter++; });
+  const union = new Set([...tA, ...tB]).size;
+  const jac = union ? inter / union : 0;
+  return lev * 0.55 + jac * 0.45;
+}
+
+function countInvoiceErrors(inv) {
+  let cnt = 0;
+  if (!inv.orderId) cnt++;
+  if (!isValidEgyptPhone(inv.phone)) cnt++;
+  if (!inv.items || !inv.items.length) cnt++;
+  else {
+    inv.items.forEach(it => {
+      if (!it.mathOk) cnt++;
+      if (!it.matchedCatalog) cnt++;
+    });
+    if (inv.netTotal > 0 && Math.abs(inv.itemsSum - inv.netTotal) > 0.25) cnt++;
+  }
+  if (inv.isDuplicate) cnt++;
+  return cnt;
+}
+
+function captureInvoiceOcrSnapshot(inv) {
+  if (inv._orig) return;
+  inv._orig = {
+    orderId: inv.orderId || '',
+    phone: inv.phone || '',
+    netTotal: Number(inv.netTotal || 0),
+    items: (inv.items || []).map(it => ({
+      rawProductName: it.rawProductName || it.productName || '',
+      productName: it.productName || '',
+      matchedCatalog: !!it.matchedCatalog,
+      mathOk: !!it.mathOk,
+      quantity: Number(it.quantity || 0),
+      unitPrice: Number(it.unitPrice || 0),
+      lineTotal: Number(it.lineTotal || 0),
+      piecesPerUnit: Number(it.piecesPerUnit || 0)
+    }))
+  };
+}
+
+function logCorrectionSafe(payload) {
+  if (hasBridge() && AndroidBridge.logOcrCorrection) {
+    try { AndroidBridge.logOcrCorrection(JSON.stringify(payload)); } catch (_) {}
+  }
+}
+
+function recordInvoiceCorrections(inv) {
+  const orig = inv._orig;
+  if (!orig) return;
+  if (!orig.orderId && inv.orderId) {
+    logCorrectionSafe({ errorType: 'MISSING_ORDER_ID', orderId: inv.orderId, rawText: '(فارغ)', fixedText: inv.orderId, details: 'إدخال رقم الطلبية يدوياً' });
+  }
+  if (!isValidEgyptPhone(orig.phone) && isValidEgyptPhone(inv.phone)) {
+    logCorrectionSafe({ errorType: 'BAD_PHONE', orderId: inv.orderId, rawText: orig.phone || '(بدون رقم)', fixedText: inv.phone, details: 'تصحيح رقم الموبايل' });
+  }
+  if (orig.netTotal > 0 && Math.abs(orig.netTotal - Number(inv.netTotal || 0)) > 0.25) {
+    logCorrectionSafe({ errorType: 'TOTAL_MISMATCH', orderId: inv.orderId, rawText: String(orig.netTotal), fixedText: String(inv.netTotal), ocrTotal: orig.netTotal, fixedTotal: Number(inv.netTotal || 0), details: 'فرق الصافي عن مجموع الأصناف' });
+  }
+  (inv.items || []).forEach((it, idx) => {
+    const o = orig.items[idx];
+    if (!o) return;
+    const rawKey = o.rawProductName || o.productName;
+    if ((!o.matchedCatalog || normArJS(o.productName) !== normArJS(it.productName)) && it.productName) {
+      logCorrectionSafe({
+        errorType: 'UNMATCHED_PRODUCT', orderId: inv.orderId,
+        rawText: rawKey, fixedText: it.productName,
+        ocrQty: o.quantity, fixedQty: it.quantity,
+        ocrPrice: o.unitPrice, fixedPrice: it.unitPrice,
+        ocrTotal: o.lineTotal, fixedTotal: it.lineTotal,
+        ocrPieces: o.piecesPerUnit, fixedPieces: it.piecesPerUnit,
+        details: 'تصحيح اسم صنف غير مطابق'
+      });
+    }
+    if (!o.mathOk && (o.quantity !== it.quantity || o.unitPrice !== it.unitPrice || o.lineTotal !== it.lineTotal)) {
+      logCorrectionSafe({
+        errorType: 'MATH_MISMATCH', orderId: inv.orderId,
+        rawText: rawKey, fixedText: it.productName,
+        ocrQty: o.quantity, fixedQty: it.quantity,
+        ocrPrice: o.unitPrice, fixedPrice: it.unitPrice,
+        ocrTotal: o.lineTotal, fixedTotal: it.lineTotal,
+        ocrPieces: o.piecesPerUnit, fixedPieces: it.piecesPerUnit,
+        details: `OCR: ${o.quantity}×${o.unitPrice}=${o.lineTotal} -> صح: ${it.quantity}×${it.unitPrice}=${it.lineTotal}`
+      });
+    }
+  });
+}
+
+function cascadeFixInQueue(rawName, officialName, excludeQIdx) {
+  const normRaw = normArJS(rawName);
+  if (!normRaw || normRaw.length < 6 || !officialName) return 0;
+  const rawSize = extractSizeJS(rawName);
+  let fixedInvoices = 0;
+  queue.forEach((otherInv, oIdx) => {
+    if (oIdx === excludeQIdx) return;
+    let touched = false;
+    (otherInv.items || []).forEach(otherIt => {
+      if (otherIt.matchedCatalog && otherIt.productName === officialName) return;
+      const otherRaw = otherIt.rawProductName || otherIt.productName || '';
+      const oSize = extractSizeJS(otherRaw);
+      if (rawSize && oSize && rawSize !== oSize) return;
+      if (normArJS(otherRaw) === normRaw || strSimJS(otherRaw, rawName) >= 0.82) {
+        otherIt.productName = officialName;
+        otherIt.matchedCatalog = true;
+        touched = true;
+      }
+    });
+    if (touched) {
+      recalcQueueItem(oIdx);
+      fixedInvoices++;
+    }
+  });
+  return fixedInvoices;
+}
+
+function renderOcrErrorLogs() {
+  const wrap = document.getElementById('ocrErrorLogsList');
+  if (!wrap) return;
+  let logs = [];
+  if (hasBridge() && AndroidBridge.getOcrErrorLogs) {
+    try { logs = JSON.parse(AndroidBridge.getOcrErrorLogs() || '[]'); } catch (_) { logs = []; }
+  }
+  if (!logs.length) {
+    wrap.innerHTML = `<div class="card empty">${ico3d('scan', 44)}<div class="empty-title">سجل الأخطاء فارغ حالياً</div><div class="empty-sub">عندما تقوم بمسح الفواتير وتصحيح أي خطأ وحفظه، سيُضاف هنا تلقائياً مع عدد مرات تكراره.</div></div>`;
+    return;
+  }
+  const typeLbl = { UNMATCHED_PRODUCT: 'اسم صنف', MATH_MISMATCH: 'فرق حسابي', TOTAL_MISMATCH: 'فرق صافي', BAD_PHONE: 'رقم موبايل', MISSING_ORDER_ID: 'رقم طلبية' };
+  wrap.innerHTML = logs.map(l => `
+    <div class="card" style="padding:10px 12px; margin-bottom:8px;">
+      <div class="row" style="justify-content:space-between; margin-bottom:4px;">
+        <span class="badge b-warn">${esc(typeLbl[l.errorType] || l.errorType)}</span>
+        <span class="badge b-err">تكرر ${l.hitCount || 1} مرة</span>
+      </div>
+      <div style="font-size:11.5px; color:var(--danger); margin-bottom:2px;"><b>OCR خام:</b> ${esc(l.rawText || '-')}</div>
+      <div style="font-size:11.5px; color:var(--ok);"><b>التصحيح:</b> ${esc(l.fixedText || '-')}</div>
+      ${l.details ? `<div style="font-size:10.5px; color:var(--muted); margin-top:3px;">${esc(l.details)}</div>` : ''}
+    </div>`).join('');
+}
+
+function doExportOcrErrorLogs() {
+  if (!hasBridge() || !AndroidBridge.exportOcrErrorLogs) { toast('يعمل داخل تطبيق الأندرويد فقط'); return; }
+  AndroidBridge.exportOcrErrorLogs();
+}
+
+function doClearOcrErrorLogs() {
+  if (!hasBridge() || !AndroidBridge.clearOcrErrorLogs) return;
+  if (confirm('مسح سجل أخطاء المسح؟ (لن يتم مسح الفواتير أو التصحيحات المتعلّمة)')) {
+    AndroidBridge.clearOcrErrorLogs();
+    renderOcrErrorLogs();
+    loadAllData();
+    toast('✅ تم مسح سجل الأخطاء');
+  }
 }
 
 function startPickImages() {
@@ -1679,6 +1902,7 @@ window.__onNativeEvent = function(eventName, base64Payload) {
     const data = JSON.parse(new TextDecoder('utf-8').decode(bytes));
 
     if (eventName === 'batchStart') {
+      batchPeakErrors = 0;
       document.getElementById('progressBox').style.display = 'block';
       document.getElementById('progressText').textContent = 'جاري تجهيز قراءة ' + data.total + ' فاتورة...';
       document.getElementById('progressBar').style.width = '5%';
@@ -1691,6 +1915,7 @@ window.__onNativeEvent = function(eventName, base64Payload) {
       document.getElementById('progressPct').textContent = pct + '%';
     } else if (eventName === 'invoiceParsed') {
       data._qid = 'q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      captureInvoiceOcrSnapshot(data);
       queue.unshift(data);
       renderQueue();
     } else if (eventName === 'parseError') {
@@ -1944,8 +2169,25 @@ function renderQueue() {
     else validIndices.push(idx);
   });
 
+  const totalErrCount = queue.reduce((acc, inv) => acc + countInvoiceErrors(inv), 0);
+  if (totalErrCount > batchPeakErrors) batchPeakErrors = totalErrCount;
+  const fixedPct = batchPeakErrors > 0 ? Math.min(100, Math.round(((batchPeakErrors - totalErrCount) / batchPeakErrors) * 100)) : 100;
+
   document.getElementById('queueStats').innerHTML =
-    `<span class="badge b-err">❌ ${errorIndices.length} بها خطأ</span> <span class="badge b-ok">✅ ${validIndices.length} سليمة (مطوية)</span>`;
+    `<span class="badge ${totalErrCount > 0 ? 'b-err' : 'b-ok'}">${totalErrCount > 0 ? '❌ ' + errorIndices.length + ' فاتورة بها خطأ' : '✅ 0 أخطاء'}</span> <span class="badge b-ok">🟢 ${validIndices.length} سليمة</span>`;
+
+  const errBarEl = document.getElementById('queueErrorCounterBar');
+  if (errBarEl) {
+    errBarEl.innerHTML = totalErrCount > 0
+      ? `<div class="row" style="justify-content:space-between; font-size:11.8px; font-weight:800; margin-bottom:4px;">
+           <span style="color:var(--danger);">🔴 إجمالي الأخطاء المتبقية: <b id="queueTotalErrorCount" class="num" style="font-size:14px;">${totalErrCount}</b> خطأ</span>
+           <span class="badge b-teal">تم إصلاح ${fixedPct}%</span>
+         </div>
+         <div class="bar-track" style="height:8px;"><div class="bar-fill ok" style="width:${fixedPct}%;"></div></div>`
+      : `<div class="row" style="justify-content:space-between; font-size:12px; font-weight:800; color:var(--ok);">
+           <span>🎉 إجمالي الأخطاء المتبقية: <b id="queueTotalErrorCount" class="num">0</b> — كل فواتير الدفعة سليمة وجاهزة للحفظ!</span>
+         </div>`;
+  }
 
   let html = '';
 
@@ -2007,10 +2249,18 @@ function renderQueue() {
 }
 
 function pickChip(qIdx, iIdx, officialName) {
-  const it = queue[qIdx].items[iIdx];
+  const inv = queue[qIdx];
+  const it = inv.items[iIdx];
+  const rawName = it.rawProductName || it.productName;
   it.productName = officialName; it.matchedCatalog = true;
-  if (hasBridge() && it.rawProductName) AndroidBridge.learnAlias(it.rawProductName, officialName);
-  recalcQueueItem(qIdx); renderQueue(); toast('✅ تم اختيار الصنف وحفظ الربط');
+  if (hasBridge() && rawName) AndroidBridge.learnAlias(rawName, officialName);
+  if (rawName && normArJS(rawName) !== normArJS(officialName)) {
+    logCorrectionSafe({ errorType: 'UNMATCHED_PRODUCT', orderId: inv.orderId || '', rawText: rawName, fixedText: officialName, ocrQty: it.quantity, fixedQty: it.quantity, ocrPrice: it.unitPrice, fixedPrice: it.unitPrice, ocrTotal: it.lineTotal, fixedTotal: it.lineTotal, details: 'اختيار من الاقتراحات/الكتالوج' });
+  }
+  recalcQueueItem(qIdx);
+  const cascaded = cascadeFixInQueue(rawName, officialName, qIdx);
+  renderQueue();
+  toast(cascaded > 0 ? `✅ تم التصحيح وتطبيقه تلقائياً على ${cascaded} فاتورة أخرى في الدفعة!` : '✅ تم اختيار الصنف وحفظ الربط');
 }
 function promoteToCatalog(qIdx, iIdx) {
   const it = queue[qIdx].items[iIdx], name = (it.productName || '').trim();
@@ -2043,18 +2293,27 @@ function updItem(qIdx, iIdx, field, val, autoCalcLine) {
     it[field] = parseFloat(val) || 0;
     if (autoCalcLine) it.lineTotal = Math.round(it.quantity * it.unitPrice * 100) / 100;
   } else if (field === 'piecesPerUnit') it[field] = parseInt(val, 10) || 0;
-  else it[field] = val;
+  else {
+    it[field] = val;
+    if (field === 'productName' && isOfficialName(val)) {
+      const rawName = it.rawProductName || '';
+      if (hasBridge() && rawName) AndroidBridge.learnAlias(rawName, val);
+      const cascaded = cascadeFixInQueue(rawName, val, qIdx);
+      if (cascaded > 0) toast(`✅ تم تطبيق التصحيح تلقائياً على ${cascaded} فاتورة أخرى في الدفعة!`);
+    }
+  }
   recalcQueueItem(qIdx); renderQueue();
 }
 function removeQueueItemRow(qIdx, iIdx) { queue[qIdx].items.splice(iIdx, 1); recalcQueueItem(qIdx); renderQueue(); }
 function dismissQueue(qIdx) { queue.splice(qIdx, 1); renderQueue(); }
-function clearQueue() { queue = []; expandedValidQids.clear(); renderQueue(); }
+function clearQueue() { queue = []; expandedValidQids.clear(); batchPeakErrors = 0; renderQueue(); }
 
 function saveQueueInvoice(qIdx, overwrite) {
   if (!hasBridge()) return;
   const inv = queue[qIdx];
   const res = JSON.parse(AndroidBridge.saveInvoice(JSON.stringify(inv), !!overwrite));
   if (res.ok) {
+    recordInvoiceCorrections(inv);
     queue.splice(qIdx, 1); toast('✅ تم حفظ الطلبية #' + inv.orderId); renderQueue(); loadAllData();
   } else if (res.duplicate) {
     inv.isDuplicate = true; toast('⚠️ هذه الفاتورة مسجلة بالفعل!'); renderQueue();
@@ -2067,7 +2326,7 @@ function saveAllValidQueue() {
   queue.forEach(inv => {
     if (inv.isMathValid && !inv.isDuplicate) {
       const res = JSON.parse(AndroidBridge.saveInvoice(JSON.stringify(inv), false));
-      if (res.ok) saved++; else remaining.push(inv);
+      if (res.ok) { recordInvoiceCorrections(inv); saved++; } else remaining.push(inv);
     } else remaining.push(inv);
   });
   queue = remaining; toast('✅ تم حفظ ' + saved + ' فاتورة سليمة 100%'); renderQueue(); loadAllData();

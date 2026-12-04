@@ -359,10 +359,13 @@ class ProductDictionary(val db: DatabaseHelper) {
          */
         fun isSafeAliasKey(normKey: String): Boolean {
             val k = normKey.trim()
-            if (k.length < 11) return false
+            if (k.length < 8) return false
             val brand = detectBrand(k)
             val flavors = detectFlavors(k)
-            return brand.isNotBlank() || flavors.isNotEmpty()
+            if (brand.isNotBlank() || flavors.isNotEmpty()) return true
+            // Also allow learning new/custom catalog products outside the 9 hardcoded brands
+            val meaningfulTokens = k.split(" ").filter { it.length >= 3 && it !in FILLER_WORDS }
+            return k.length >= 10 && meaningfulTokens.size >= 2
         }
 
         fun parseArabicDateTime(arabicRaw: String, latinRaw: String = ""): ParsedDateTime {
@@ -637,10 +640,11 @@ class ProductDictionary(val db: DatabaseHelper) {
         // Repair common Kartona OCR `9` -> `6` pieces-per-unit misread
         val effectivePieces = if (piecesPerUnit == 9) 6 else piecesPerUnit
 
-        // 0. Check curated + learned OCR Alias table (only when key is safe!)
+        // 0. Check curated + learned OCR Alias table (exact first, then fuzzy >= 0.82!)
         val aliasKey = normalizeForAlias(cleaned)
+        val inputSizePre = extractSizeNumber(latinHint).ifBlank { extractSizeNumber(cleaned) }
         if (isSafeAliasKey(aliasKey)) {
-            val directAlias = db.resolveAlias(aliasKey)
+            val directAlias = db.resolveAlias(aliasKey) ?: db.resolveAliasFuzzy(aliasKey, inputSizePre)
             val catObj = catalog.firstOrNull { it.name == directAlias }
             if (directAlias != null && catObj != null) {
                 val others = catalog.map { it.name }.filter { it != directAlias }.take(2)
