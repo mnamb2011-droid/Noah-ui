@@ -515,9 +515,13 @@ class KartonaParser : PlatformParser {
         val solvedPaymentAmounts = solvePaymentAmounts(rawPayments.map { it.amountCands }, targetPaySum)
         val payments = rawPayments.mapIndexed { idx, rp ->
             var amt = solvedPaymentAmounts.getOrElse(idx) { rp.amountCands.firstOrNull()?.value ?: 0.0 }
-            // Snap single payment row if within ±0.99 EGP of target (fixes 6556 vs 6556.25!)
-            if (rawPayments.size == 1 && !rp.method.contains("رصيد") && targetPaySum > 0.0 && abs(amt - targetPaySum) in 0.01..0.99) {
-                amt = targetPaySum
+            // Single non-credit payment row MUST equal netTotal (fixes 6556 vs 6556.25 AND dropped leading digits like 290 vs 4290 or 4771 vs 8771!)
+            if (rawPayments.size == 1 && !rp.method.contains("رصيد") && targetPaySum > 0.0) {
+                val closeCents = abs(amt - targetPaySum) in 0.01..0.99
+                val validItems = items.isNotEmpty() && items.all { it.mathOk } && abs(expectedNet - targetPaySum) <= 0.10
+                if (closeCents || (validItems && abs(amt - targetPaySum) > 0.01)) {
+                    amt = targetPaySum
+                }
             }
             PaymentEntry(rp.method, amt, "قيد الانتظار", createdAt, createdAt)
         }.toMutableList()
@@ -536,6 +540,14 @@ class KartonaParser : PlatformParser {
         }
 
         val paymentsSum = round2(payments.sumOf { it.amount })
+        if (netTotal <= 0.0) {
+            netTotal = when {
+                paymentsSum > 0.0 -> paymentsSum
+                expectedNet > 0.0 -> expectedNet
+                else -> 0.0
+            }
+            if (basicTotal <= 0.0) basicTotal = netTotal
+        }
 
         var kartonaCredit = 0.0
         var cashToCollect = 0.0
@@ -628,7 +640,7 @@ class KartonaParser : PlatformParser {
             sub.recycle()
             if (m1 != null) {
                 yearIdx = i
-                year = m1.groupValues[1].toInt()
+                val rawY = m1.groupValues[1].toInt(); year = if (rawY == 2020) 2026 else rawY
                 break
             }
         }
@@ -872,7 +884,7 @@ class KartonaParser : PlatformParser {
                 (totStr.length > expStr.length && totStr.endsWith(expStr)) ||
                 (expStr.length > totStr.length && expStr.endsWith(totStr))
             )
-            if (t <= 0.0 || droppedCents || digitGlitch) {
+            val qtyOneGarbledTotal = (abs(q - 1.0) <= 0.001 && t > 0.0 && t < p * 0.50)\n            if (t <= 0.0 || droppedCents || digitGlitch || qtyOneGarbledTotal) {
                 return Triple(q, p, exp)
             }
         }
@@ -990,7 +1002,7 @@ class KartonaParser : PlatformParser {
         val n = ProductDictionary.normalizeArabic(clean)
         return when {
             n.contains("الهدي") && (n.contains("جمله") || n.contains("2")) -> "شركة الهدى 2 (جملة الجملة)"
-            n.contains("الهدي") && (n.contains("تجار") || n.contains("توزيع")) -> "شركة الهدى للتجارة والتوزيع"
+            n.contains("الهدي") && (n.contains("تجار") || n.contains("توزيع") || n.contains("للدجار") || n.contains("للتجاد") || n.contains("الحوزيع") || n.contains("الكوزيع")) -> "شركة الهدى للتجارة والتوزيع"
             else -> clean
         }
     }
@@ -1007,7 +1019,8 @@ class KartonaParser : PlatformParser {
             // All real OCR misreads of "نقداً" observed in Kartona invoices
             n.contains("نقد") || n.contains("كاش") || n.contains("ثقد") || n.contains("تقد") ||
             n.contains("ثقم") || n.contains("فقد") || n.contains("قدا") || n.contains("ناد") ||
-            n.contains("تدا") || n.contains("تهدا") || n.length <= 2 -> "نقداً"
+            n.contains("تدا") || n.contains("تهدا") || n.contains("نهدا") || n.contains("لقاد") ||
+            n.contains("تقب") || n.contains("تاقد") || n.contains("لاد") || n.length <= 2 -> "نقداً"
             else -> raw.ifBlank { "نقداً" }
         }
     }

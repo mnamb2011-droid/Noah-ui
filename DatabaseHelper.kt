@@ -31,7 +31,7 @@ data class MerchantProfile(
  * - 3-tier `findMerchantSmart()` (exact phone -> 1-digit Hamming phone rescue -> merchant name fallback)
  * - Bulk `importMerchantsList()` & `importProductsList()` for Excel/CSV/JSON database imports!
  */
-class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan_pro.db", null, 8) {
+class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan_pro.db", null, 9) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
@@ -265,6 +265,26 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan
         if (oldVersion < 8) {
             seedDefaultCatalog(db)
             seedVerifiedMerchantsAndAliases(db)
+        }
+        if (oldVersion < 9) {
+            // Auto-correct mistaken alias saved during manual training (ليمون نعناع 1 لتر & 2 لتر & تويست مكس التوت)
+            val aliasFixes = mapOf(
+                "ماكسي مشروب خازي بطلعماللبعون نجداع 11 لدر" to "ماكسي مشروب غازي بطعم الليمون نعناع - 1 لتر",
+                "ماكسي اورجينال متروب خازيبلعم ليفون تستاع 0 2 لم" to "ماكسي اورجينال مشروب غازي بطعم ليمون نعناع - 2 لتر",
+                "ماكسي اورجيدال مشروب غازيبطعم ليمون لقاع 2 لدر" to "ماكسي اورجينال مشروب غازي بطعم ليمون نعناع - 2 لتر",
+                "تويست عشروب طاقه بطعمهكس ابوث 250 مل" to "تويست مشروب طاقة بطعم مكس التوت - 250 مل",
+                "تويست مشروب طاقه بلعمهكس ابوت 250 هل" to "تويست مشروب طاقة بطعم مكس التوت - 250 مل",
+                "تويست. عشروب طاقه بعلعممسكس انوت 250 مل" to "تويست مشروب طاقة بطعم مكس التوت - 250 مل",
+                "تويست عشروب طاقه بطعمعكميس الدوت 250 مل" to "تويست مشروب طاقة بطعم مكس التوت - 250 مل",
+                "تويست عشروب طاقه بطعمهكس" to "تويست مشروب طاقة بطعم مكس التوت - 250 مل",
+                "تويست مشروب طاقه بعلهم البوليخ 0 مل" to "تويست مشروب طاقة بطعم البطيخ - 250 مل"
+            )
+            for ((rawK, targetV) in aliasFixes) {
+                try {
+                    val cv = ContentValues().apply { put("canonical_name", targetV) }
+                    db.update("product_aliases", cv, "raw_norm = ?", arrayOf(rawK))
+                } catch (_: Exception) {}
+            }
         }
     }
 
