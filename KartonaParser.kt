@@ -283,13 +283,19 @@ class KartonaParser : PlatformParser {
                             rawProdArabic = hiRes
                         }
                     }
+                    if (ProductDictionary.cleanDisplayProductName(rawProdArabic).length < 12 && cProd.height >= 16) {
+                        // Fallback B: PSM_SPARSE_TEXT finds all text lines even with uneven spacing
+                        val sparse = ocr.readArabicSparse(cProd)
+                        if (ProductDictionary.cleanDisplayProductName(sparse).length > ProductDictionary.cleanDisplayProductName(rawProdArabic).length) {
+                            rawProdArabic = sparse
+                        }
+                    }
                     if (ProductDictionary.cleanDisplayProductName(rawProdArabic).length < 12 && cProd.height >= 20) {
-                        // Fallback B: split 2-line cell into overlapping top & bottom bands with high-upscale singleLine OCR
+                        // Fallback C: clean non-overlapping top (0..48%) & bottom (48..100%) split so line 2 doesn't touch line 1
                         val h = cProd.height
-                        val topH = (h * 0.58f).toInt().coerceIn(8, h)
-                        val botY = (h * 0.42f).toInt().coerceIn(0, h - 8)
-                        val topHalf = Bitmap.createBitmap(cProd, 0, 0, cProd.width, topH)
-                        val botHalf = Bitmap.createBitmap(cProd, 0, botY, cProd.width, h - botY)
+                        val mid = (h * 0.48f).toInt().coerceIn(8, h - 8)
+                        val topHalf = Bitmap.createBitmap(cProd, 0, 0, cProd.width, mid)
+                        val botHalf = Bitmap.createBitmap(cProd, 0, mid, cProd.width, h - mid)
                         val tTop = ocr.readArabicHeader(topHalf, singleLine = true, allowEnglish = false).trim()
                         val tBot = ocr.readArabicHeader(botHalf, singleLine = true, allowEnglish = false).trim()
                         topHalf.recycle(); botHalf.recycle()
