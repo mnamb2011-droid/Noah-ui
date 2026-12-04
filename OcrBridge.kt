@@ -205,6 +205,33 @@ class OcrBridge(private val context: Context) {
         }
     }
 
+    fun readArabicBold(bitmap: Bitmap, singleLine: Boolean = false): String {
+        ensureInitialized()
+        val prepared = GridSlicer.prepareForOcr(
+            bitmap,
+            targetMinHeight = if (singleLine) 150 else 195,
+            pad = 30,
+            maxScale = 7.5f,
+            gamma = 2.35
+        )
+        return try {
+            synchronized(tessLock) {
+                val api = tessAra ?: tessMixed ?: return ""
+                api.setPageSegMode(
+                    if (singleLine) TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
+                    else TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK
+                )
+                api.setImage(prepared)
+                val txt = api.getUTF8Text() ?: ""
+                txt.replace(Regex("\\s+"), " ").trim()
+            }
+        } catch (_: Exception) {
+            ""
+        } finally {
+            prepared.recycle()
+        }
+    }
+
     fun close() {
         synchronized(tessLock) {
             try { tessAra?.recycle() } catch (_: Exception) {}

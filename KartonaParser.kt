@@ -103,9 +103,22 @@ class KartonaParser : PlatformParser {
                 6 -> {
                     headerDateLatin = ocr.readLatin(crop)
                     headerDateArabic = ocr.readArabicHeader(crop, singleLine = true, allowEnglish = false)
+                    val dtCheck1 = ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin)
+                    if (dtCheck1.dateIso.isBlank()) {
+                        val boldDateAr = ocr.readArabicBold(crop, singleLine = true)
+                        if (boldDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $boldDateAr".trim()
+                    }
                     if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
                         val darkDateAr = ocr.readArabicDark(crop, singleLine = true)
                         if (darkDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $darkDateAr".trim()
+                    }
+                    if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
+                        val sparseDateAr = ocr.readArabicSparse(crop)
+                        if (sparseDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $sparseDateAr".trim()
+                    }
+                    val strictDateDigits = ocr.readDigitsStrict(crop)
+                    if (strictDateDigits.isNotBlank()) {
+                        headerDateLatin = "$headerDateLatin $strictDateDigits".trim()
                     }
                 }
                 7 -> {
@@ -213,6 +226,7 @@ class KartonaParser : PlatformParser {
             val cols = pTbl.colDividers
             if (cols.size >= 6) {
                 for (row in pTbl.rows) {
+                    val cUpdated = GridSlicer.cropCell(bmp, cols[0], row.top, cols[1], row.bottom)
                     val cCreated = GridSlicer.cropCell(bmp, cols[1], row.top, cols[2], row.bottom)
                     val cStatus = GridSlicer.cropCell(bmp, cols[2], row.top, cols[3], row.bottom)
                     val cAmount = GridSlicer.cropCell(bmp, cols[3], row.top, cols[4], row.bottom)
@@ -222,23 +236,52 @@ class KartonaParser : PlatformParser {
                     val rawMethod = ocr.readArabic(cMethod, singleLine = true)
                     var method = classifyPaymentMethod(rawMethod)
                     if (!method.contains("رصيد") && !method.contains("تقسيط")) {
-                        val darkMethodRaw = ocr.readArabicDark(cMethod, singleLine = true)
-                        val darkMethod = classifyPaymentMethod(darkMethodRaw)
+                        val boldMethod = classifyPaymentMethod(ocr.readArabicBold(cMethod, singleLine = true))
+                        if (boldMethod.contains("تقسيط") || boldMethod.contains("رصيد")) {
+                            method = boldMethod
+                        }
+                    }
+                    if (!method.contains("رصيد") && !method.contains("تقسيط")) {
+                        val darkMethod = classifyPaymentMethod(ocr.readArabicDark(cMethod, singleLine = true))
                         if (darkMethod.contains("تقسيط") || darkMethod.contains("رصيد")) {
                             method = darkMethod
                         }
                     }
+                    if (!method.contains("رصيد") && !method.contains("تقسيط")) {
+                        val sparseMethod = classifyPaymentMethod(ocr.readArabicSparse(cMethod))
+                        if (sparseMethod.contains("تقسيط") || sparseMethod.contains("رصيد")) {
+                            method = sparseMethod
+                        }
+                    }
+                    if (!method.contains("رصيد") && !method.contains("تقسيط")) {
+                        // Latin slash '/' is uniquely present in "تقسيط / أجل" and reliably detected by ML Kit even on small fonts
+                        val latinMethod = ocr.readLatin(cMethod)
+                        if (latinMethod.contains("/")) {
+                            method = "تقسيط / أجل"
+                        }
+                    }
+
                     val status = ocr.readArabic(cStatus, singleLine = true).ifBlank { "قيد الانتظار" }
                     val createdLat = ocr.readLatin(cCreated)
                     var createdAr = ocr.readArabic(cCreated, singleLine = true)
                     if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank()) {
+                        val boldCreated = ocr.readArabicBold(cCreated, singleLine = true)
+                        if (boldCreated.isNotBlank()) createdAr = "$createdAr $boldCreated".trim()
+                    }
+                    if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank()) {
                         val darkCreated = ocr.readArabicDark(cCreated, singleLine = true)
-                        if (ProductDictionary.parseArabicDateTime(darkCreated, createdLat).dateIso.isNotBlank()) {
-                            createdAr = darkCreated
-                        }
+                        if (darkCreated.isNotBlank()) createdAr = "$createdAr $darkCreated".trim()
+                    }
+                    if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank()) {
+                        val sparseCreated = ocr.readArabicSparse(cCreated)
+                        if (sparseCreated.isNotBlank()) createdAr = "$createdAr $sparseCreated".trim()
+                    }
+                    if (ProductDictionary.parseArabicDateTime(createdAr, createdLat).dateIso.isBlank()) {
+                        val updAr = ocr.readArabicBold(cUpdated, singleLine = true)
+                        if (updAr.isNotBlank()) createdAr = "$createdAr $updAr".trim()
                     }
 
-                    cCreated.recycle(); cStatus.recycle(); cAmount.recycle(); cMethod.recycle()
+                    cUpdated.recycle(); cCreated.recycle(); cStatus.recycle(); cAmount.recycle(); cMethod.recycle()
 
                     if (amtCands.any { it.value > 0.0 } || rawMethod.isNotBlank()) {
                         rawPayments.add(RawPayment(method, amtCands, status, createdLat, createdAr))
@@ -247,20 +290,32 @@ class KartonaParser : PlatformParser {
             }
         }
 
-        // ---------------- 3. DUAL-ENGINE INVOICE DATE & EXACT TIME ----------------
-        var parsedDT = ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin)
-        if (parsedDT.dateIso.isBlank() || parsedDT.timeHm.isBlank()) {
-            for (rp in rawPayments) {
-                val pDT = ProductDictionary.parseArabicDateTime(rp.createdArabic, rp.createdLatin)
-                parsedDT = ParsedDateTime(
-                    parsedDT.dateIso.ifBlank { pDT.dateIso },
-                    parsedDT.timeHm.ifBlank { pDT.timeHm }
-                )
-                if (parsedDT.dateIso.isNotBlank() && parsedDT.timeHm.isNotBlank()) break
-            }
+        // ---------------- 3. DUAL-ENGINE INVOICE DATE & EXACT TIME (MULTI-REGION CONSENSUS) ----------------
+        val headerDT = ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin)
+        val allDTs = mutableListOf(headerDT)
+        for (rp in rawPayments) {
+            allDTs.add(ProductDictionary.parseArabicDateTime(rp.createdArabic, rp.createdLatin))
         }
-        val invoiceDateIso = parsedDT.dateIso
-        val invoiceTime = parsedDT.timeHm
+        // Also try combined Arabic + Latin across header & payments if individual passes only got partial components
+        val combinedAr = (listOf(headerDateArabic) + rawPayments.map { it.createdArabic }).joinToString(" ")
+        val combinedLat = (listOf(headerDateLatin) + rawPayments.map { it.createdLatin }).joinToString(" ")
+        val validDates = allDTs.map { it.dateIso }.filter { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }
+
+        val invoiceDateIso = if (validDates.isNotEmpty()) {
+            val counts = validDates.groupingBy { it }.eachCount()
+            val maxVotes = counts.values.maxOrNull() ?: 1
+            val topDates = counts.filterValues { it == maxVotes }.keys.toList()
+            // On tie, prefer 2-digit day (10..31) over 1-digit day (01..09) since OCR drops leading digits (e.g. 31 -> 01)
+            topDates.maxByOrNull { d ->
+                val dayNum = d.substring(8, 10).toIntOrNull() ?: 0
+                if (dayNum >= 10) 100 + dayNum else dayNum
+            } ?: validDates.first()
+        } else {
+            ProductDictionary.parseArabicDateTime(combinedAr, combinedLat).dateIso
+        }
+        val invoiceTime = headerDT.timeHm.ifBlank {
+            allDTs.firstOrNull { it.timeHm.isNotBlank() }?.timeHm ?: ""
+        }
         val createdAt = when {
             invoiceDateIso.isNotBlank() && invoiceTime.isNotBlank() -> "$invoiceDateIso $invoiceTime"
             invoiceDateIso.isNotBlank() -> invoiceDateIso
@@ -393,10 +448,15 @@ class KartonaParser : PlatformParser {
         var basicTotal = pickClosestOrBest(basicTotalCands, target = if (itemsSum > 0.0) itemsSum else netTotal)
         if (netTotal <= 0.0 && basicTotal > 0.0) netTotal = basicTotal
         if (basicTotal <= 0.0 && netTotal > 0.0) basicTotal = netTotal
-        // Snap small dropped cents (e.g. 2585 vs 2585.25) when all rows are mathematically valid
+        // Snap small dropped cents (e.g. 2585 vs 2585.25) when all rows are mathematically valid,
+        // while preserving explicit printed fractional cents within ±0.05 (Kartona line-rounding variance)
+        val netHasFractionalCents = abs(netTotal - round(netTotal)) >= 0.005
         if (items.isNotEmpty() && items.all { it.mathOk } && abs(expectedNet - netTotal) in 0.01..0.99) {
-            netTotal = expectedNet
-            basicTotal = itemsSum
+            val isMinorRoundingVariance = netHasFractionalCents && abs(expectedNet - netTotal) <= 0.05
+            if (!isMinorRoundingVariance) {
+                netTotal = expectedNet
+                basicTotal = itemsSum
+            }
         }
 
         val targetPaySum = if (netTotal > 0.0) netTotal else itemsSum
@@ -776,9 +836,11 @@ class KartonaParser : PlatformParser {
         val n = ProductDictionary.normalizeArabic(raw)
         return when {
             n.contains("رصيد") || n.contains("كرتون") -> "رصيد كرتونة"
-            raw.contains("/") || n.contains("اجل") || n.contains("تقسيط") || n.contains("تقصيط") ||
-            n.contains("نقصيط") || n.contains("نقسيط") || n.contains("قسط") || n.contains("قصيط") ||
-            n.contains("تقس") || n.contains("أجل") || n.contains("آجل") -> "تقسيط / أجل"
+            raw.contains("/") || raw.contains("\\") || n.contains("اجل") || n.contains("احل") ||
+            n.contains("اخل") || n.contains("تقسيط") || n.contains("تقصيط") || n.contains("تفسيط") ||
+            n.contains("تغسيط") || n.contains("تقطيط") || n.contains("تفيط") || n.contains("نقصيط") ||
+            n.contains("نقسيط") || n.contains("قسط") || n.contains("قصيط") || n.contains("تقسي") ||
+            n.contains("تقس") || n.contains("تقص") || n.contains("أجل") || n.contains("آجل") -> "تقسيط / أجل"
             // All real OCR misreads of "نقداً" observed in Kartona invoices
             n.contains("نقد") || n.contains("كاش") || n.contains("ثقد") || n.contains("تقد") ||
             n.contains("ثقم") || n.contains("فقد") || n.contains("قدا") || n.contains("ناد") ||

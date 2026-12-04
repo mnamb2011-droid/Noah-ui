@@ -309,7 +309,7 @@ class ProductDictionary(val db: DatabaseHelper) {
             "مايو" to 5, "مابو" to 5, "ايار" to 5, "may" to 5,
             "يونيو" to 6, "يونيه" to 6, "بونيو" to 6, "حزيران" to 6, "jun" to 6,
             "يوليو" to 7, "يوليه" to 7, "بوليو" to 7, "يولبو" to 7, "تموز" to 7, "jul" to 7,
-            "اغسطس" to 8, "اعسطس" to 8, "اغطس" to 8, "اغسط" to 8, "اغس" to 8, "غسطس" to 8, "اسطس" to 8, "افسطس" to 8, "اقسطس" to 8, "اعسط" to 8, "اغسطبس" to 8, "اغسطن" to 8, "اغسظس" to 8, "اب" to 8, "aug" to 8,
+            "اغسطس" to 8, "اعسطس" to 8, "اغطس" to 8, "اغسط" to 8, "اغس" to 8, "غسطس" to 8, "اسطس" to 8, "افسطس" to 8, "اقسطس" to 8, "اعسط" to 8, "اغسطبس" to 8, "اغسطن" to 8, "اغسظس" to 8, "اغسطص" to 8, "اعسطص" to 8, "اغسطوس" to 8, "اغطوس" to 8, "اغسطش" to 8, "اطسطس" to 8, "افسط" to 8, "اقسط" to 8, "غسط" to 8, "غطس" to 8, "سطص" to 8, "اب" to 8, "aug" to 8,
             "سبتمبر" to 9, "سبتمبو" to 9, "ايلول" to 9, "sep" to 9,
             "اكتوبر" to 10, "اكثوبر" to 10, "تشرين الاول" to 10, "oct" to 10,
             "نوفمبر" to 11, "نوفمبو" to 11, "تشرين الثاني" to 11, "nov" to 11,
@@ -418,9 +418,16 @@ class ProductDictionary(val db: DatabaseHelper) {
                 if (normAr.contains(k)) { month = num; break }
             }
             if (month == 0) {
-                val words = normAr.split(" ").filter { it.length >= 3 }
+                val rawWords = normAr.split(" ").filter { it.isNotBlank() }
+                val candWords = mutableListOf<String>()
+                for (i in rawWords.indices) {
+                    if (rawWords[i].length >= 3) candWords.add(rawWords[i])
+                    if (i + 1 < rawWords.size && rawWords[i].length <= 4 && rawWords[i + 1].length <= 4) {
+                        candWords.add(rawWords[i] + rawWords[i + 1])
+                    }
+                }
                 var bestDist = 99
-                for (w in words) {
+                for (w in candWords) {
                     for ((k, num) in ARABIC_MONTHS) {
                         if (k.length < 4) continue
                         val d = levenshtein(w, k)
@@ -536,6 +543,7 @@ class ProductDictionary(val db: DatabaseHelper) {
                 .replace("ة", "ه")
                 .replace("ى", "ي")
                 .replace(Regex("[\\u064B-\\u0652\\u0640]"), "")
+                .replace(Regex("[\\u060C\\u061B\\u061F]"), " ")
                 .replace(Regex("[^\\u0600-\\u06FFa-zA-Z0-9.\\s-]"), " ")
                 .replace("-", " ")
                 .replace(Regex("\\s+"), " ")
