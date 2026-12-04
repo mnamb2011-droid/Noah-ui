@@ -884,7 +884,8 @@ class KartonaParser : PlatformParser {
                 (totStr.length > expStr.length && totStr.endsWith(expStr)) ||
                 (expStr.length > totStr.length && expStr.endsWith(totStr))
             )
-            val qtyOneGarbledTotal = (abs(q - 1.0) <= 0.001 && t > 0.0 && t < p * 0.50)\n            if (t <= 0.0 || droppedCents || digitGlitch || qtyOneGarbledTotal) {
+            val qtyOneGarbledTotal = (abs(q - 1.0) <= 0.001 && t > 0.0 && t < p * 0.50)
+            if (t <= 0.0 || droppedCents || digitGlitch || qtyOneGarbledTotal) {
                 return Triple(q, p, exp)
             }
         }
