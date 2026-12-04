@@ -169,7 +169,7 @@ class OcrBridge(private val context: Context) {
                 api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT)
                 api.setImage(prepared)
                 val txt = api.getUTF8Text() ?: ""
-                txt.replace(Regex("\s+"), " ").trim()
+                txt.replace(Regex("\\s+"), " ").trim()
             }
         } catch (_: Exception) {
             ""
