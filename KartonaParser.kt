@@ -272,9 +272,22 @@ class KartonaParser : PlatformParser {
                     val rawUnit = ocr.readArabic(cUnit, singleLine = true)
                     val unit = classifyUnit(rawUnit)
 
-                    val isProdSingleLine = (row.bottom - row.top + 1) <= max(22, (bmp.width * 0.048f).toInt())
-                    val rawProdArabic = ocr.readArabic(cProd, singleLine = isProdSingleLine)
+                    // Always read product cell in multi-line block mode first so 2-line names aren't truncated to "0 مل"/"تر"
+                    var rawProdArabic = ocr.readArabic(cProd, singleLine = false)
                     val prodLatinHint = ocr.readLatin(cProd)
+                    if (ProductDictionary.cleanDisplayProductName(rawProdArabic).length < 10 && cProd.height >= 24) {
+                        // Fallback: split tall/2-line cell into top & bottom halves and read each line separately
+                        val midY = (cProd.height * 0.54f).toInt().coerceIn(8, cProd.height - 8)
+                        val topHalf = Bitmap.createBitmap(cProd, 0, 0, cProd.width, midY)
+                        val botHalf = Bitmap.createBitmap(cProd, 0, (cProd.height * 0.44f).toInt().coerceIn(0, cProd.height - 8), cProd.width, cProd.height - (cProd.height * 0.44f).toInt().coerceIn(0, cProd.height - 8))
+                        val tTop = ocr.readArabic(topHalf, singleLine = true).trim()
+                        val tBot = ocr.readArabic(botHalf, singleLine = true).trim()
+                        topHalf.recycle(); botHalf.recycle()
+                        val combined = "$tTop $tBot".trim()
+                        if (ProductDictionary.cleanDisplayProductName(combined).length > ProductDictionary.cleanDisplayProductName(rawProdArabic).length) {
+                            rawProdArabic = combined
+                        }
+                    }
                     val sku = extractLongDigits(ocr.readLatin(cSku), minLen = 2)
 
                     cTotal.recycle(); cPrice.recycle(); cPieces.recycle(); cUnit.recycle()
@@ -515,6 +528,21 @@ class KartonaParser : PlatformParser {
         return cands.sortedByDescending { it.priority }
     }
 
+    private fun isPricePlausible(p: Double, catalogAvgPrice: Double): Boolean {
+        if (p < 15.0 || p > 2500.0) return false
+        if (catalogAvgPrice > 0.0) {
+            val pct = abs(p - catalogAvgPrice) / catalogAvgPrice
+            return pct <= 0.28
+        }
+        return true
+    }
+
+    private fun isCleanQty(q: Double): Boolean {
+        if (q < 0.5 || q > 200.0) return false
+        val nearestHalf = Math.round(q * 2.0) / 2.0
+        return abs(q - nearestHalf) <= 0.02
+    }
+
     private fun solveLineNumbers(
         qs: List<NumCand>,
         ps: List<NumCand>,
@@ -544,6 +572,57 @@ class KartonaParser : PlatformParser {
                 }
             }
         }
+
+        var (q, p, t) = best
+        if (q > 0.0 && p > 0.0 && t > 0.0 && abs(q * p - t) <= 0.06) return best
+
+        // Recovery 1: Qty missing (0) while Price & Total are valid (e.g. 0 * 95 = 190 -> qty = 2)
+        if (q <= 0.0 && p >= 15.0 && t >= p - 0.1) {
+            val derivedQ = t / p
+            if (isCleanQty(derivedQ)) {
+                val rq = Math.round(derivedQ * 2.0) / 2.0
+                if (abs(rq * p - t) <= 0.08) return Triple(rq, p, t)
+            }
+        }
+
+        // Recovery 2: Price missing (0) or misread (e.g. 6.62, 17.25, 178) while Qty & Total are valid -> P = T / Q
+        if (q > 0.0 && t > 0.0 && (p <= 0.0 || !isPricePlausible(p, catalogAvgPrice) || abs(q * p - t) > 0.06)) {
+            val derivedP = round2(t / q)
+            if (isPricePlausible(derivedP, catalogAvgPrice) && abs(q * derivedP - t) <= 0.06) {
+                // Only override an existing plausible price if the original didn't match math AND derivedP is closer to catalog
+                val origPlausible = isPricePlausible(p, catalogAvgPrice)
+                if (!origPlausible || (catalogAvgPrice > 0.0 && abs(derivedP - catalogAvgPrice) < abs(p - catalogAvgPrice))) {
+                    return Triple(q, derivedP, t)
+                }
+            }
+        }
+
+        // Recovery 3: Qty & Price are both valid & plausible, but Total dropped decimal (351 vs 351.75) or glued/dropped a leading digit (2351.75 or 17.25)
+        if (q > 0.0 && isPricePlausible(p, catalogAvgPrice)) {
+            val exp = round2(q * p)
+            val droppedCents = t > 0.0 && kotlin.math.floor(exp) == kotlin.math.floor(t) && abs(exp - t) < 1.0
+            val expStr = String.format(Locale.US, "%.2f", exp)
+            val totStr = String.format(Locale.US, "%.2f", t)
+            val digitGlitch = t > 0.0 && (
+                (totStr.length > expStr.length && totStr.endsWith(expStr)) ||
+                (expStr.length > totStr.length && expStr.endsWith(totStr))
+            )
+            if (t <= 0.0 || droppedCents || digitGlitch) {
+                return Triple(q, p, exp)
+            }
+        }
+
+        // Recovery 4: Both Qty=0 and Price garbled (e.g. 0 * 0.6 = 218), recover from Total & catalogAvgPrice
+        if (q <= 0.0 && t >= 15.0 && catalogAvgPrice > 0.0) {
+            val estQ = Math.round(t / catalogAvgPrice).toDouble()
+            if (estQ >= 1.0 && estQ <= 100.0) {
+                val derivedP = round2(t / estQ)
+                if (abs(derivedP - catalogAvgPrice) / catalogAvgPrice <= 0.14 && abs(estQ * derivedP - t) <= 0.06) {
+                    return Triple(estQ, derivedP, t)
+                }
+            }
+        }
+
         return best
     }
 
