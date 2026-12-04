@@ -309,7 +309,7 @@ class ProductDictionary(val db: DatabaseHelper) {
             "مايو" to 5, "مابو" to 5, "ايار" to 5, "may" to 5,
             "يونيو" to 6, "يونيه" to 6, "بونيو" to 6, "حزيران" to 6, "jun" to 6,
             "يوليو" to 7, "يوليه" to 7, "بوليو" to 7, "يولبو" to 7, "تموز" to 7, "jul" to 7,
-            "اغسطس" to 8, "اعسطس" to 8, "اغطس" to 8, "اغسط" to 8, "اغس" to 8, "اسطس" to 8, "اغسطبس" to 8, "اب" to 8, "aug" to 8,
+            "اغسطس" to 8, "اعسطس" to 8, "اغطس" to 8, "اغسط" to 8, "اغس" to 8, "غسطس" to 8, "اسطس" to 8, "افسطس" to 8, "اقسطس" to 8, "اعسط" to 8, "اغسطبس" to 8, "اغسطن" to 8, "اغسظس" to 8, "اب" to 8, "aug" to 8,
             "سبتمبر" to 9, "سبتمبو" to 9, "ايلول" to 9, "sep" to 9,
             "اكتوبر" to 10, "اكثوبر" to 10, "تشرين الاول" to 10, "oct" to 10,
             "نوفمبر" to 11, "نوفمبو" to 11, "تشرين الثاني" to 11, "nov" to 11,
@@ -350,6 +350,8 @@ class ProductDictionary(val db: DatabaseHelper) {
 
         fun isValidEgyptianMobile(phone: String): Boolean =
             Regex("^01[0125]\\d{8}$").matches(phone.trim())
+
+        fun editDistance(a: String, b: String): Int = levenshtein(a, b)
 
         fun hammingDistance(a: String, b: String): Int {
             if (a.length != b.length) return 99
@@ -434,15 +436,20 @@ class ProductDictionary(val db: DatabaseHelper) {
                 .replace(Regex("([01]?\\d|2[0-3])\\s*[:;.]\\s*[0-5]\\d"), " ")
                 .replace(Regex("(?<!\\d)([01]\\d|2[0-3])[0-5]\\d(?=\\s+20\\d{2})"), " ")
                 .replace(Regex("\\b20\\d{2}\\b"), " ")
-            val day = Regex("\\b([0-3]?\\d)\\b").findAll(strippedForDay)
+            val strippedAr = toAsciiDigits(arabicRaw)
+                .replace(Regex("([01]?\\d|2[0-3])\\s*[:;.]\\s*[0-5]\\d"), " ")
+                .replace(Regex("\\b20\\d{2}\\b"), " ")
+            val latDay = Regex("\\b([0-3]?\\d)\\b").findAll(strippedForDay)
                 .mapNotNull { it.groupValues[1].toIntOrNull() }
-                .firstOrNull { it in 1..31 } ?: run {
-                val strippedAr = toAsciiDigits(arabicRaw)
-                    .replace(Regex("([01]?\\d|2[0-3])\\s*[:;.]\\s*[0-5]\\d"), " ")
-                    .replace(Regex("\\b20\\d{2}\\b"), " ")
-                Regex("\\b([0-3]?\\d)\\b").findAll(strippedAr)
-                    .mapNotNull { it.groupValues[1].toIntOrNull() }
-                    .firstOrNull { it in 1..31 } ?: 0
+                .firstOrNull { it in 1..31 } ?: 0
+            val arDay = Regex("\\b([0-3]?\\d)\\b").findAll(strippedAr)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .firstOrNull { it in 1..31 } ?: 0
+            val day = when {
+                latDay in 10..31 -> latDay
+                arDay in 10..31 && (latDay == 0 || latDay < 10) -> arDay
+                latDay in 1..31 -> latDay
+                else -> arDay
             }
 
             val dateIso = if (year in 2020..2035 && month in 1..12 && day in 1..31) {

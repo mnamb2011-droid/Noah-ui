@@ -1011,17 +1011,25 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, "kartona_scan
         val all = getAllMerchantProfiles()
         if (all.isEmpty()) return null
 
-        // Tier 2: 1-digit Hamming phone rescue
+        // Tier 2: Fuzzy phone rescue (1-digit Hamming OR <=2 edit distance for shifted OCR digits like 01148761774 -> 01014876177)
         if (ProductDictionary.isValidEgyptianMobile(cleanPhone)) {
-            val nearPhones = all.filter { ProductDictionary.hammingDistance(cleanPhone, it.phone) == 1 }
+            val nearPhones = all.filter {
+                ProductDictionary.hammingDistance(cleanPhone, it.phone) == 1 ||
+                ProductDictionary.editDistance(cleanPhone, it.phone) <= 2
+            }
             if (nearPhones.size == 1) {
                 val cand = nearPhones[0]
                 val nameSim = ProductDictionary.textSimilarity(rawName, cand.merchantName)
                 val addrSim = ProductDictionary.textSimilarity(rawAddr, cand.branchAddress)
                 if (nameSim >= 0.40 || addrSim >= 0.35) return cand
             } else if (nearPhones.size > 1) {
-                val best = nearPhones.maxByOrNull { ProductDictionary.textSimilarity(rawName, it.merchantName) }
-                if (best != null && ProductDictionary.textSimilarity(rawName, best.merchantName) >= 0.55) return best
+                val best = nearPhones.maxByOrNull {
+                    ProductDictionary.textSimilarity(rawName, it.merchantName) +
+                    ProductDictionary.textSimilarity(rawAddr, it.branchAddress) * 0.5
+                }
+                if (best != null && (ProductDictionary.textSimilarity(rawName, best.merchantName) >= 0.50 || ProductDictionary.textSimilarity(rawAddr, best.branchAddress) >= 0.40)) {
+                    return best
+                }
             }
         }
 

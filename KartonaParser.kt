@@ -58,7 +58,7 @@ class KartonaParser : PlatformParser {
                 1 -> {
                     val lat = ocr.readLatin(crop)
                     orderId = extractLongDigits(lat, minLen = 6)
-                    if (orderId.length < 8) {
+                    if (orderId.length < 12) {
                         val strict = extractLongDigits(ocr.readDigitsStrict(crop), minLen = 6)
                         if (strict.length > orderId.length) orderId = strict
                     }
@@ -103,6 +103,10 @@ class KartonaParser : PlatformParser {
                 6 -> {
                     headerDateLatin = ocr.readLatin(crop)
                     headerDateArabic = ocr.readArabicHeader(crop, singleLine = true, allowEnglish = false)
+                    if (ProductDictionary.parseArabicDateTime(headerDateArabic, headerDateLatin).dateIso.isBlank()) {
+                        val darkDateAr = ocr.readArabicDark(crop, singleLine = true)
+                        if (darkDateAr.isNotBlank()) headerDateArabic = "$headerDateArabic $darkDateAr".trim()
+                    }
                 }
                 7 -> {
                     val arabic = ocr.readArabicHeader(crop, singleLine = true, allowEnglish = false)
@@ -772,7 +776,9 @@ class KartonaParser : PlatformParser {
         val n = ProductDictionary.normalizeArabic(raw)
         return when {
             n.contains("رصيد") || n.contains("كرتون") -> "رصيد كرتونة"
-            n.contains("اجل") || n.contains("تقسيط") || n.contains("قسط") -> "تقسيط / أجل"
+            raw.contains("/") || n.contains("اجل") || n.contains("تقسيط") || n.contains("تقصيط") ||
+            n.contains("نقصيط") || n.contains("نقسيط") || n.contains("قسط") || n.contains("قصيط") ||
+            n.contains("تقس") || n.contains("أجل") || n.contains("آجل") -> "تقسيط / أجل"
             // All real OCR misreads of "نقداً" observed in Kartona invoices
             n.contains("نقد") || n.contains("كاش") || n.contains("ثقد") || n.contains("تقد") ||
             n.contains("ثقم") || n.contains("فقد") || n.contains("قدا") || n.contains("ناد") ||
